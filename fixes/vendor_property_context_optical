@@ -1,0 +1,12 @@
+#fixes optical fingerprint
+persist.vendor.sys.fp.        u:object_r:vendor_public_vendor_default_prop:s0
+ro.hardware.fp.               u:object_r:vendor_public_vendor_default_prop:s0
+ro.vendor.fps.                u:object_r:vendor_public_vendor_default_prop:s0
+ro.vendor.all_modes.          u:object_r:vendor_public_vendor_default_prop:s0
+ro.vendor.touchfeature.       u:object_r:vendor_public_vendor_default_prop:s0
+ro.vendor.video_box.          u:object_r:vendor_public_vendor_default_prop:s0
+ro.vendor.video.style.        u:object_r:vendor_public_vendor_default_prop:s0
+ro.vendor.media.video.style.  u:object_r:vendor_public_vendor_default_prop:s0
+ro.vendor.qos.                u:object_r:vendor_public_vendor_default_prop:s0
+ro.vendor.colorpick_adjust    u:object_r:vendor_public_vendor_default_prop:s0
+

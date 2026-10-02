@@ -60,6 +60,19 @@ on:
         required: false
         default: true
         type: boolean
+      port_flavor:
+        description: "os4 = established HyperOS 4 flow; os3 = HyperOS 3 flow (drops the OnePlus 13 density/panel fixes, reads device name + LCD density from the stock my_manifest/my_product partitions)"
+        required: false
+        default: "os4"
+        type: choice
+        options:
+          - "os4"
+          - "os3"
+      keep_work:
+        description: "Upload the full work tree (all partitions + stock my_manifest/my_product) as an artifact for debugging"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
@@ -111,9 +124,37 @@ jobs:
       - name: Prepare porter for Actions auto-profile/debug
         env:
           FORCE_ADB: ${{ inputs.force_adb }}
+          PORT_FLAVOR: ${{ inputs.port_flavor }}
         run: |
-          python3 scripts/patch_port_for_actions.py port.sh
+          set -o pipefail
+          python3 scripts/patch_port_for_actions.py port.sh 2>&1 | tee -a build_action.log
           echo "Force ADB: $FORCE_ADB"
+          echo "Port flavor: ${PORT_FLAVOR:-os4}"
+          {
+            echo "## Porter prepared"
+            echo "- port flavor: \`${PORT_FLAVOR:-os4}\`"
+            echo "- force adb: \`$FORCE_ADB\`"
+            echo "- payload_dumper: \`$(command -v payload_dumper || echo bin/Linux/x86_64/payload_dumper)\`"
+            echo "- zip: \`$(command -v zip || echo 'missing - python fallback')\`"
+            echo "- aria2c: \`$(command -v aria2c || echo 'missing - curl/wget fallback')\`"
+            echo
+            echo "### Stock identity step (my_manifest/my_product)"
+          } | tee -a build_action.log >> "$GITHUB_STEP_SUMMARY"
+          if grep -q 'ACTIONS_STOCK_MY_IDENTITY_BEGIN' port.sh; then
+            echo "- present: device name + LCD density are read from the stock my_manifest/my_product partitions" | tee -a build_action.log
+          else
+            echo "- absent: flavor '${PORT_FLAVOR:-os4}' does not rewrite identity from stock" | tee -a build_action.log
+          fi
+          echo | tee -a build_action.log
+          echo "- run log mirrored inside the build: \`out/port.log\`" | tee -a build_action.log
+          echo "### Fixes dropped for this flavor" | tee -a build_action.log
+          if grep -qF 'OS3: fixes/vendor.build.prop is the OnePlus 13 LTPO panel block' port.sh; then
+            echo "- fixes/vendor.build.prop (OnePlus 13 LTPO panel) NOT applied" | tee -a build_action.log
+          fi
+          if grep -qF 'OS3: fixes/product.build.prop pins the OnePlus 13 density 600' port.sh; then
+            echo "- fixes/product.build.prop (density 600) NOT applied" | tee -a build_action.log
+          fi
+          grep -c '^' port.sh | sed 's/^/- generated port.sh lines: /' | tee -a build_action.log
 
       - name: Build port
         env:
@@ -124,6 +165,7 @@ jobs:
           STOCK_INPUT="$STOCK_PROBED_PATH"
           [ -n "$STOCK_INPUT" ] || STOCK_INPUT="${{ inputs.stock_url }}"
           ARGS=(--stock "$STOCK_INPUT" --hyperos "${{ inputs.hyperos_url }}")
+          [ "${{ inputs.keep_work }}" = "true" ] && ARGS+=(--keep-work)
           if [ -n "${{ inputs.device }}" ]; then
             [[ "${{ inputs.device }}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid device profile"; exit 1; }
             [ "${{ inputs.device }}" != "_template" ] || { echo "The template is not buildable"; exit 1; }
@@ -234,9 +276,24 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Build-log-${{ inputs.request_id || github.run_id }}
-          path: build_action.log
+          path: |
+            build_action.log
+            out/port.log
           if-no-files-found: ignore
           retention-days: 7
+
+      # The whole assembled tree: every partition, the stock my_manifest /
+      # my_product dumps, the donor account files and the resolved profile.
+      # Only produced when keep_work is set - the tree is ~30 GB unpacked.
+      - name: Upload build tree
+        if: ${{ always() && inputs.keep_work }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Build-tree-${{ inputs.request_id || github.run_id }}
+          path: work/
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
 
       - name: Send failure notification
         if: failure()

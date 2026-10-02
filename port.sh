@@ -17,7 +17,15 @@ DEFAULT_CAMERA_GDRIVE_ID="125kqJ-vq_7pM85MRbny6lFazYHMUn0Yh"
 
 PACK_PARTS=(system system_ext product vendor odm)
 
-log() { printf '%s\n' "$*"; }
+# Every line carries a wall-clock stamp and, when PORT_LOG is set, is mirrored to
+# that file too - an Actions log is read hours later, an undated wall of text is
+# useless then, and the artifact zip keeps the same record next to the build.
+log() {
+    local line; line="[$(date +%H:%M:%S)] $*"
+    printf '%s\n' "$line"
+    [ -n "${PORT_LOG:-}" ] && printf '%s\n' "$line" >>"$PORT_LOG"
+    return 0
+}
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 run() { log "+ $*"; "$@"; }
 notify_stage() {
@@ -68,6 +76,10 @@ fi
 WORK="$(mkdir -p "$WORK" && cd "$WORK" && pwd)"
 OUT="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"
 DL="$WORK/_inputs"; mkdir -p "$DL"
+
+# mirror the whole run next to the build, so the artifact zip keeps its own log
+PORT_LOG="${PORT_LOG:-$OUT/port.log}"
+: >"$PORT_LOG"
 
 # input resolution
 decrypt_oplus_link() { # OPlus Android 16 downloadCheck URL -> signed CDN URL
@@ -381,6 +393,11 @@ notify_stage download
 STOCK_SRC="$(resolve_input "$STOCK" "$DL" stock)"
 HOS4_SRC="$(resolve_input "$HOS4" "$DL" hyperos)"
 
+log "run: $(basename "$0")  flavor=${PORT_FLAVOR:-base}  date=$(date -Is)"
+log "stock=$STOCK_SRC"
+log "hyperos=$HOS4_SRC"
+log "work=$WORK  out=$OUT"
+
 log "== extracting payloads =="
 notify_stage unpack
 get_images "$STOCK_SRC" "$DL/stock_img" stock vendor odm
@@ -496,10 +513,33 @@ log "[FIX] vendor build.prop + property_contexts fixes"
 apply_fix "$VENDOR/build.prop" "# OP13 vendor props + FOD ($SIG)" vendor.build.prop
 
 PC="$VENDOR/etc/selinux/vendor_property_contexts"
-if [ -f "$PC" ]; then
-    apply_fix "$PC" "# FOD / status-bar / face prop contexts ($SIG)" vendor.property_contexts
-else
+# Optical and ultrasonic FOD need different property labels, and the stock
+# vendor/odm of THIS phone is the only valid evidence (the donor HyperOS system
+# belongs to another device).  lib/fp_profile.py reads the device's own
+# fingerprint permission XML / fps HAL name and prints one word.
+FP_EV="$HERE/build_info/fingerprint_evidence.txt"
+# called directly, not via run(): run() echoes the command into stdout and would
+# corrupt the captured one-word answer (that bug made every device fall through
+# to "unknown").
+FP_CLASSIFY="$("$PY" "$HERE/lib/fp_profile.py" --evidence "$FP_EV" "$VENDOR" "$ODM" 2>/dev/null || true)"
+case "$FP_CLASSIFY" in
+    ultrasonic) CTX_FIX=vendor.property_contexts_ultrasonic; CTX_WHY="detected ultrasonic";;
+    optical)    CTX_FIX=vendor_property_context_optical;     CTX_WHY="detected optical";;
+    *)          CTX_FIX=""; CTX_WHY="unknown sensor class";;
+esac
+if [ -n "${DEV_property_contexts:-}" ]; then
+    # explicit profile pin wins: that device was validated by hand
+    CTX_FIX="$DEV_property_contexts"; CTX_WHY="profile ${DEVICE}"
+fi
+log "    fingerprint: ${FP_CLASSIFY:-unknown} -> ${CTX_FIX:-no technology-specific fix} ($CTX_WHY)"
+[ -s "$FP_EV" ] && log "      evidence: $(head -n1 "$FP_EV")"
+if [ -n "$CTX_FIX" ] && [ -f "$PC" ] && [ -f "$FIXES/$CTX_FIX" ]; then
+    apply_fix "$PC" "# FOD / status-bar / face prop contexts ($SIG)" "$CTX_FIX"
+    run "$PY" "$HERE/lib/ctxcheck.py" "$WORK" vendor
+elif [ ! -f "$PC" ]; then
     log "    WARNING: vendor_property_contexts missing; FOD props unreadable"
+else
+    log "    property contexts left as shipped (no optical/ultrasonic pick)"
 fi
 
 # device folder: displayconfig + device_features overlay, then scalar overrides
