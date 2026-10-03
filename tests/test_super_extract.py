@@ -198,12 +198,15 @@ for p in "${parts[@]}"; do printf payload > "$3/$p.img"; done
             (plain / f"{part}.img").write_bytes(expected[part])
         inputs.append(plain)
         nested = base / "nested"
-        (nested / "images").mkdir(parents=True)
-        (nested / "images/super.img").write_bytes(raw)
+        (nested / "hyperos/super").mkdir(parents=True)
+        (nested / "hyperos/super/super.img").write_bytes(raw)
+        (nested / "hyperos/payload.bin").write_bytes(b"payload")
         inputs.append(nested)
         for label, files in (
             ("root", [("super.img", raw)]),
             ("nested", [("rom/images/super.img", raw)]),
+            ("super-priority", [("hyperos/super/super.img", raw),
+                                ("hyperos/payload.bin", b"payload")]),
             ("split", [(f"rom/images/{p.name}", p.read_bytes())
                        for p in sorted(split_dir.iterdir())]),
             ("overlay", [(f"rom/images/{p.name}", p.read_bytes())
@@ -233,6 +236,14 @@ for p in "${parts[@]}"; do printf payload > "$3/$p.img"; done
         result = run(["bash", str(shell), str(ROOT), sys.executable,
                       str(payload), str(base / "payload-out")], env=env)
         assert marker.read_text() == "called\n"
+        for path in result.stdout.strip().splitlines():
+            assert Path(path).read_bytes() == b"payload"
+        payload_dir = base / "payload-rom"
+        (payload_dir / "hyperos/ota").mkdir(parents=True)
+        (payload_dir / "hyperos/ota/payload.bin").write_bytes(b"payload")
+        result = run(["bash", str(shell), str(ROOT), sys.executable,
+                      str(payload_dir), str(base / "payload-folder-out")], env=env)
+        assert marker.read_text() == "called\ncalled\n"
         for path in result.stdout.strip().splitlines():
             assert Path(path).read_bytes() == b"payload"
         duplicate = base / "duplicate.zip"

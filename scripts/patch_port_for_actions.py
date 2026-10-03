@@ -112,37 +112,6 @@ donor_etc_block = r'''# [13] HyperOS 2/3 donors: take vendor/etc/{group,passwd} 
 # services referencing it. HyperOS 4 donors keep the stock OnePlus files, i.e.
 # exactly the behavior from before this step existed.
 # ACTIONS_DONOR_VENDOR_ETC_BEGIN
-donor_os_major() {   # donor HyperOS major version (2, 3, 4) from donor props
-    # ro.mi.os.version.code is the direct answer but is absent on real builds
-    # (OS3.0.301 annibale ships none), which would silently skip this step.
-    # ro.build.version.incremental encodes it as 16OS3.1.260824.../17OS4.0.26...,
-    # where 16/17 is the Android API level and OS3/OS4 is the HyperOS major.
-    # $HOS4_SRC is the donor argument, never the stock one.
-    local f v inc
-    for f in "$WORK/system/system/build.prop" "$WORK/product/etc/build.prop" \
-             "$WORK/mi_ext/etc/build.prop"; do
-        [ -f "$f" ] || continue
-        v="$(grep -a -m1 -hE '^ro\.mi\.os\.version\.code=' "$f" 2>/dev/null \
-             | grep -oE '[0-9]+' | head -n1)"
-        [ -n "$v" ] || v="$(grep -a -m1 -hE '^ro\.(system\.)?build\.version\.incremental=' "$f" \
-             2>/dev/null | grep -oE 'OS[0-9]+' | head -n1 | tr -d 'OS')"
-        [ -n "$v" ] && { printf '%s\n' "$v"; return 0; }
-    done
-    # no props on disk yet: read the donor incremental out of the donor system
-    # image. $HOS4_SRC is the donor argument and must never fall back to stock.
-    inc="$HOS4_SRC"
-    [ -d "$inc" ] && inc="$inc/system.img"
-    [ -f "$inc" ] || return 1
-    local tmp; tmp="$(mktemp -d)"
-    "$EXTRACT" -i "$inc" -X system/build.prop -f -s -o "$tmp" >/dev/null 2>&1 || true
-    v="$(grep -a -m1 -hE '^ro\.(system\.)?build\.version\.incremental=' \
-         "$tmp/system/system/build.prop" 2>/dev/null | grep -oE 'OS[0-9]+' | head -n1)"
-    rm -rf "$tmp"
-    v="${v#OS}"
-    [ -n "$v" ] && { printf '%s\n' "$v"; return 0; }
-    return 1
-}
-
 donor_vendor_image() {   # echoes the DONOR vendor.img (never the stock one)
     local out="$DL/hyperos_img/vendor.img" src="$HOS4_SRC"
     [ -d "$src" ] && src="$src/vendor.img"

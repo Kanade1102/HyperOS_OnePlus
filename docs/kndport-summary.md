@@ -32,8 +32,10 @@ This is medium compression, not a guaranteed 50% size reduction.
 
 `port.sh` accepts a bare raw/sparse `super.img`, local split
 `super.img.0` + numbered siblings, an image directory, or an image-only ZIP
-(including nested `images/` paths). OTA ZIPs with `payload.bin` retain the
-payload extraction path.
+(including nested paths). ROM directories are scanned recursively for
+`super.img` / `super.img.0`, including `hyperos/super/super.img`; when none is
+found, a nested `payload.bin` is used. Super takes priority when both are
+present in a directory or ZIP. Payload-only OTA ZIPs retain the payload path.
 
 - Extracts **`mi_ext`, `system`, `system_ext`, `product`** from the donor using
   `lib/super_extract.py`; `_a` / `_b` names become the existing unsuffixed
@@ -56,6 +58,22 @@ payload extraction path.
   `lpunpack` outputs; EROFS signatures verified.
 
 No full ROM build or physical-device validation was performed for this change.
+
+### HyperOS 4 setup fix — MIUIFindDeviceCN
+
+- After donor/mi_ext/RES overlays, replaces
+  `product/priv-app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk` from
+  [the supplied Drive folder](https://drive.google.com/drive/folders/1q-KLP7JYF5kAxNzBfLjoPtr34GXtdJqo).
+  Pinned file ID: `1mr5vCaqtqUHpM4Peu4wTMMdj8XZCuTGQ`.
+- Removes obsolete APKs and the app's `oat` directory. APK mode `0644`, directory
+  `0755`, root ownership and `system_file` labels pinned in EROFS metadata.
+- Runs only for detected HyperOS 4 donors in the OS4 flow. OS2/OS3, unknown
+  donor versions, and the OS3 flow do not download or replace this app.
+- Download and APK integrity validation finish before the donor app changes;
+  failed downloads/invalid APKs stop the build with the original app preserved.
+- `python3 tests/test_finddevice.py`: replacement, cleanup, packed permissions,
+  failure preservation and version guards **passed**. Real Drive download:
+  **50,899,237 bytes**, manifest present, ZIP integrity valid. No boot test.
 
 ---
 

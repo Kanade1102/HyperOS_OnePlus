@@ -155,7 +155,7 @@ unzip_find_payload() {   # zip dstdir label -> echoes path (payload.bin or dir)
     local payload entries images=()
     entries="$(unzip -Z1 "$zip")" || die "$label zip: cannot list archive"
     payload="$(printf '%s\n' "$entries" | grep -m1 '\(^\|/\)payload\.bin$' || true)"
-    if [ -n "$payload" ]; then
+    if [ -n "$payload" ] && ! grep -qE '(^|/)super\.img(\.0)?$' <<< "$entries"; then
         log "found $payload in zip" >&2
         run unzip -o -j "$zip" "$payload" -d "$ex" >&2 \
             || die "$label zip: payload extraction failed"
@@ -203,12 +203,21 @@ dump_payload() {   # input outdir label parts...
     local inp="$1" outdir="$2" label="$3"; shift 3
     local parts="$*"; parts="${parts// /,}"
     mkdir -p "$outdir"
-    if [ -d "$inp" ]; then printf '%s\n' "$inp"; return; fi
+    if [ -d "$inp" ]; then
+        local payload
+        payload="$(find "$inp" -type f -name payload.bin -print -quit)"
+        if [ -n "$payload" ] && [ -z "$(super_source "$inp")" ]; then
+            inp="$payload"
+        else
+            printf '%s\n' "$inp"; return
+        fi
+    fi
     local tool entries; tool="$(find_dumper || true)"
     case "$inp" in
         *.zip)
             entries="$(unzip -Z1 "$inp")" || die "$label zip: cannot list archive"
-            if [ -z "$tool" ] || ! grep -qE '(^|/)payload\.bin$' <<< "$entries"; then
+            if [ -z "$tool" ] || grep -qE '(^|/)super\.img(\.0)?$' <<< "$entries" \
+                || ! grep -qE '(^|/)payload\.bin$' <<< "$entries"; then
                 inp="$(unzip_find_payload "$inp" "$outdir" "$label")" || return 1
                 [ ! -d "$inp" ] || { printf '%s\n' "$inp"; return; }
             fi
@@ -228,7 +237,8 @@ get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
     local resolved="$1" outdir="$2" label="$3"; shift 3
     local p imgdir args=() super
     if [ -d "$resolved" ]; then
-        imgdir="$resolved"
+        imgdir="$(dump_payload "$resolved" "$outdir" "$label" "$@")" \
+            || die "$label: image extraction failed"
     elif super_is_metadata "$resolved"; then
         # donated as a bare super image: skip the payload path entirely
         imgdir="$resolved"
@@ -399,6 +409,20 @@ detect_device_profile() {
     return 1
 }
 
+donor_os_major() {   # donor HyperOS major version from its unpacked properties
+    local f v
+    for f in "$WORK/system/system/build.prop" "$WORK/product/etc/build.prop" \
+             "$WORK/mi_ext/etc/build.prop"; do
+        [ -f "$f" ] || continue
+        v="$(grep -a -m1 -hE '^ro\.mi\.os\.version\.code=' "$f" 2>/dev/null \
+             | grep -oE '[0-9]+' | head -n1 || true)"
+        [ -n "$v" ] || v="$(grep -a -m1 -hE '^ro\.(system\.)?build\.version\.incremental=' "$f" \
+             2>/dev/null | grep -oE 'OS[0-9]+' | head -n1 | tr -d 'OS' || true)"
+        [ -n "$v" ] && { printf '%s\n' "$v"; return 0; }
+    done
+    return 1
+}
+
 # build.prop helpers
 prop_append() {   # file header line...
     local file="$1" header="$2"; shift 2
@@ -564,6 +588,46 @@ if [ -d "$RES" ]; then
         mkdir -p "$WORK/$pname"
         cp -a "$part". "$WORK/$pname/"
     done
+fi
+
+# HyperOS 4 setup fix: apply after overlays so the donor's oat stays removed.
+if [ "${PORT_FLAVOR:-os4}" != os3 ] && [ "$(donor_os_major || true)" = 4 ]; then
+    log "[SETUP] replacing HyperOS 4 MIUIFindDeviceCN"
+    # ponytail: pinned APK from Drive folder 1q-KLP7JYF5kAxNzBfLjoPtr34GXtdJqo;
+    # update this file ID if the shared folder's replacement changes.
+    FINDDEVICE_TMP="$(mktemp -d "$DL/finddevice.XXXXXX")"
+    FINDDEVICE_APK="$FINDDEVICE_TMP/MIUIFindDeviceCN.apk"
+    if ! run "$PY" "$HERE/lib/gdrive.py" "1mr5vCaqtqUHpM4Peu4wTMMdj8XZCuTGQ" "$FINDDEVICE_APK"; then
+        rm -rf "$FINDDEVICE_TMP"
+        die "HyperOS 4 MIUIFindDeviceCN download failed; donor app unchanged"
+    fi
+    if ! "$PY" - "$FINDDEVICE_APK" <<'PY'
+import sys
+import zipfile
+
+try:
+    with zipfile.ZipFile(sys.argv[1]) as apk:
+        if "AndroidManifest.xml" not in apk.namelist() or apk.testzip() is not None:
+            raise ValueError("missing manifest or corrupt APK")
+except (OSError, ValueError, zipfile.BadZipFile) as error:
+    sys.exit(f"invalid MIUIFindDeviceCN APK: {error}")
+PY
+    then
+        rm -rf "$FINDDEVICE_TMP"
+        die "HyperOS 4 MIUIFindDeviceCN APK validation failed; donor app unchanged"
+    fi
+    FINDDEVICE_DIR="$PRODUCT/priv-app/MIUIFindDeviceCN"
+    [ ! -L "$FINDDEVICE_DIR" ] || die "MIUIFindDeviceCN directory must not be a symlink"
+    mkdir -p "$FINDDEVICE_DIR"
+    chmod 0644 "$FINDDEVICE_APK"
+    mv -fT "$FINDDEVICE_APK" "$FINDDEVICE_DIR/MIUIFindDeviceCN.apk"
+    find "$FINDDEVICE_DIR" -maxdepth 1 -name '*.apk' ! -name MIUIFindDeviceCN.apk -delete
+    rm -rf "$FINDDEVICE_DIR/oat" "$FINDDEVICE_TMP"
+    chmod 0755 "$FINDDEVICE_DIR"
+    run "$PY" "$HERE/lib/erofs_config.py" set "$WORK" product \
+        priv-app/MIUIFindDeviceCN system_file 0755
+    run "$PY" "$HERE/lib/erofs_config.py" set "$WORK" product \
+        priv-app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk system_file 0644
 fi
 
 # vendor line-based fixes

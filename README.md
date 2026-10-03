@@ -51,8 +51,15 @@ creates an in-memory automatic profile from the stock model, codename, density,
 market name and FOD props, then continues the build. `--device` remains an
 optional manual override (for example, `OnePlus13`).
 `--stock` and `--hyperos` accept a URL, an OTA/fastboot/recovery zip, a
-`payload.bin`, or a directory of raw `.img` files. The finished zip lands in
-`out/`.
+`payload.bin`, a raw/sparse/split super image, or a ROM directory. Directory
+scans find `super.img` anywhere (for example, `hyperos/super/super.img`), then
+fall back to a nested `payload.bin`; loose partition images still work.
+Super images take priority over payloads. The finished zip lands in `out/`.
+
+HyperOS 4 builds replace the donor `product/priv-app/MIUIFindDeviceCN` APK from
+[the setup-fix Drive folder](https://drive.google.com/drive/folders/1q-KLP7JYF5kAxNzBfLjoPtr34GXtdJqo),
+remove stale `oat`, and set APK permissions to `0644` (directories `0755`).
+HyperOS 2/3 and the OS3 flow are unchanged.
 
 OPlus Android 16 links containing `downloadCheck` are resolved automatically
 to their signed CDN URL before downloading, with the same retry behaviour as
