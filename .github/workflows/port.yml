@@ -213,7 +213,7 @@ jobs:
           name: HyperOS-port
           path: out/*.img
           if-no-files-found: error
-          compression-level: 0
+          compression-level: 5
 
       - name: Upload to Google Drive
         if: ${{ inputs.upload_gdrive }}

@@ -394,25 +394,6 @@ if flavor == "os3":
     new_rom = """printf '%s\\n' "HyperOS 3 / OnePlus base" > "$HERE/build_info/rom_version.txt\""""
     text = text.replace(old_rom, new_rom, 1)
 
-# zip(1) is not installed on every build host (this one included), which made the
-# final packaging step die with "zip: command not found" AFTER all images were
-# packed.  Same semantics via python: store, junk paths.
-old_zip = '( cd "$OUT" && zip -0 -X -j "$ZIP" "${IMGS[@]##*/}" >/dev/null )\n'
-new_zip = (
-    'if command -v zip >/dev/null 2>&1; then\n'
-    '    ( cd "$OUT" && zip -0 -X -j "$ZIP" "${IMGS[@]##*/}" >/dev/null )\n'
-    'else\n'
-    '    log "  zip(1) not installed; storing the zip with python"\n'
-    '    ( cd "$OUT" && "$PY" -c \'import sys,zipfile,os;'
-    'z=zipfile.ZipFile(sys.argv[1],"w",zipfile.ZIP_STORED);'
-    '[z.write(f,os.path.basename(f)) for f in sys.argv[2:]];z.close()\''
-    ' "$ZIP" "${IMGS[@]##*/}" )\n'
-    'fi\n'
-)
-if old_zip not in text:
-    raise SystemExit("could not locate the final zip step")
-text = text.replace(old_zip, new_zip, 1)
-
 # --keep-work already exists, but a CI run needs the tree to survive the step so
 # it can be uploaded as an artifact for debugging.
 old_keep = '[ "$KEEP_WORK" -eq 1 ] || rm -rf "$DL"\n'

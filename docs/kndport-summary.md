@@ -23,8 +23,10 @@ HyperOS donor ROM (HyperOS 2 / 3 / 4) with an OnePlus stock ROM:
 | `mi_ext` | **HyperOS donor** (folded into `system` / `product`, not packed separately) |
 | `my_manifest`, `my_product` | **OnePlus stock ROM** (identity source) |
 
-Output: a zip containing `system.img`, `system_ext.img`, `product.img`,
-`vendor.img`, `odm.img`. It runs identically locally and on GitHub Actions.
+Output: a DEFLATE level-5 compressed zip containing `system.img`,
+`system_ext.img`, `product.img`, `vendor.img`, `odm.img`. Local packaging, the
+Actions packaging, and the downloadable ROM artifact use level 5.
+This is medium compression, not a guaranteed 50% size reduction.
 
 ### Donor super unpacking
 
@@ -254,9 +256,10 @@ expire after roughly seven days.
   keeps its own record.
 - Build artifacts and an optional full work-tree artifact (`keep_work`) for
   debugging.
-- `zip(1)` is absent on some build hosts; `scripts/patch_port_for_actions.py`
-  adds a Python `zipfile` fallback so packaging no longer dies with
-  `zip: command not found` after all images were built.
+- Packaging uses Python stdlib `zipfile` with DEFLATE level 5 locally and in
+  Actions, so it no longer needs `zip(1)` or a runner-only fallback.
+- `python3 tests/test_packaging.py`: local/OS3/OS4 ZIP compression and integrity
+  checks pass without `zip(1)`; ROM artifact compression level checked.
 - Stock-ROM probe diagnostics uploaded separately.
 - `.gitignore` excludes generated build trees, outputs, local images (except
   `RES/**/*.img`), camera cache, generated `buildlocal_*.sh`, `CLAUDE.md`, and

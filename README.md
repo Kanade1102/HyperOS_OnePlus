@@ -8,8 +8,9 @@ An auto-porter that builds a HyperOS ROM for OnePlus phones. It supports
 - `system`, `system_ext` and `product` come from the **HyperOS donor**, with
   `mi_ext` merged in.
 
-The output is an uncompressed zip containing `system.img`, `system_ext.img`,
-`product.img`, `vendor.img` and `odm.img`.
+The output is a DEFLATE level-5 compressed zip containing `system.img`,
+`system_ext.img`, `product.img`, `vendor.img` and `odm.img`. Level 5 is medium
+compression, not a guaranteed 50% size reduction.
 
 It runs the same way locally or from GitHub Actions. The device-specific values
 (FOD geometry, resolution, density, marketname, camera) live in `devices/`, so

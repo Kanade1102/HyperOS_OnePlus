@@ -667,11 +667,20 @@ for part in "${PACK_PARTS[@]}"; do
     IMGS+=("$img")
 done
 
-# uncompressed zip
+# medium-compression zip
 ZIP="$OUT/$NAME.zip"
-log "packing uncompressed zip: $ZIP"
+log "packing zip (compression level 5): $ZIP"
 rm -f "$ZIP"
-( cd "$OUT" && zip -0 -X -j "$ZIP" "${IMGS[@]##*/}" >/dev/null )
+( cd "$OUT" && "$PY" - "$ZIP" "${IMGS[@]##*/}" <<'PY'
+import os
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED, compresslevel=5) as archive:
+    for image in sys.argv[2:]:
+        archive.write(image, os.path.basename(image))
+PY
+)
 printf '%s\n' "$(basename "$ZIP")" > "$HERE/build_info/output_zip.txt"
 log "done: $ZIP"
 
