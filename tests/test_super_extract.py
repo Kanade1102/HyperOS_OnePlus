@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Dependency-free regression check: python3 tests/test_super_extract.py."""
 import importlib.util
+import io
 import os
 from pathlib import Path
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -148,7 +150,6 @@ def main():
         super_extract.extract(unsuffixed, PARTS, out, 0)
         for part in PARTS:
             assert (out / f"{part}.img").read_bytes() == expected[part]
-        import io
         zero = super_extract.Partition("zero", 0, 1, 0)
         zero.extents = [{"target_type": 1, "target_data": 0,
                          "num_sectors": 8, "target_source": 0}]
@@ -161,7 +162,7 @@ def main():
         assert output.getvalue() == b"\0" * 4096
 
         text = (ROOT / "port.sh").read_text()
-        helpers = text[text.index("unzip_find_payload() {"):text.index("unpack_erofs() {")]
+        helpers = text[text.index("resolve_input() {"):text.index("unpack_erofs() {")]
         shell = base / "helpers.sh"
         shell.write_text('''set -euo pipefail
 HERE="$1"; PY="$2"
@@ -221,6 +222,24 @@ for p in "${parts[@]}"; do printf payload > "$3/$p.img"; done
                 for name, content in files:
                     z.writestr(name, content)
             inputs.append(archive)
+        # Content-based archive detection, including URLs saved under misleading suffixes.
+        for suffix in ("zip", "tgz", "tar.xz"):
+            archive = base / f"full-rom.{suffix}"
+            files = {"hyperos/super/super.img": raw, "hyperos/payload.bin": b"payload",
+                     "hyperos/rom-info.txt": b"keep the whole ROM folder"}
+            if suffix == "zip":
+                with zipfile.ZipFile(archive, "w") as z:
+                    for name, content in files.items():
+                        z.writestr(name, content)
+            else:
+                with tarfile.open(archive, "w:gz" if suffix == "tgz" else "w:xz") as z:
+                    for name, content in files.items():
+                        entry = tarfile.TarInfo(name)
+                        entry.size = len(content)
+                        z.addfile(entry, io.BytesIO(content))
+            disguised = base / f"download-{suffix}.bin"
+            disguised.write_bytes(archive.read_bytes())
+            inputs.extend((archive, disguised))
         for index, source in enumerate(inputs):
             out = base / f"shell-{index}"
             result = run(["bash", str(shell), str(ROOT), sys.executable,
@@ -230,6 +249,8 @@ for p in "${parts[@]}"; do printf payload > "$3/$p.img"; done
             for part, path in zip(PARTS, paths):
                 assert Path(path).read_bytes() == expected[part]
             assert not marker.exists(), "image inputs called payload-dumper"
+            if source.name.startswith(("full-rom.", "download-")):
+                assert list(out.rglob("rom-info.txt")), "ROM folder was not fully unpacked"
         payload = base / "payload.zip"
         with zipfile.ZipFile(payload, "w") as z:
             z.writestr("payload.bin", b"payload")
@@ -253,7 +274,15 @@ for p in "${parts[@]}"; do printf payload > "$3/$p.img"; done
         result = subprocess.run(["bash", str(shell), str(ROOT), sys.executable,
                                  str(duplicate), str(base / "duplicate-out")],
                                 env=env, capture_output=True, text=True)
-        assert result.returncode != 0 and "duplicate image filename" in result.stderr
+        assert result.returncode != 0 and "multiple super images" in result.stderr
+        malicious = base / "traversal.zip"
+        with zipfile.ZipFile(malicious, "w") as z:
+            z.writestr("../escaped.txt", b"bad")
+        result = subprocess.run([sys.executable, str(ROOT / "lib/rom_extract.py"),
+                                 str(malicious), str(base / "unsafe-out")],
+                                capture_output=True, text=True)
+        assert result.returncode != 0 and "unsafe ROM archive path" in result.stderr
+        assert not (base / "escaped.txt").exists()
         run(["bash", "-n", str(ROOT / "port.sh")])
         for flavor in ("os3", "os4"):
             patched = base / f"{flavor}.sh"
@@ -261,7 +290,7 @@ for p in "${parts[@]}"; do printf payload > "$3/$p.img"; done
             run([sys.executable, str(ROOT / "scripts/patch_port_for_actions.py"),
                  str(patched)], env=dict(os.environ, PORT_FLAVOR=flavor, FORCE_ADB="0"))
             run(["bash", "-n", str(patched)])
-    print("PASS: raw/sparse/split donor extraction, ZIP routing, errors, OS3/OS4 syntax")
+    print("PASS: full ZIP/tar ROM extraction, recursive super/payload scan, sparse/split, safe archive paths")
 
 
 if __name__ == "__main__":

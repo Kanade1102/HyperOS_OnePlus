@@ -136,8 +136,25 @@ download() {   # url dstdir label -> echoes path
         *.zip) out="$out.zip";; *.bin) out="$out.bin";;
         *.img) out="$out.img";; *) out="$out.zip";;
     esac
-    log "downloading $label ROM: $url" >&2
-    if command -v aria2c >/dev/null; then
+    local drive_id
+    drive_id="$("$PY" - "$url" <<'PY'
+import re
+import sys
+from urllib.parse import parse_qs, urlparse
+
+url = urlparse(sys.argv[1])
+if url.hostname in ("drive.google.com", "drive.usercontent.google.com"):
+    match = re.search(r"/file/d/([A-Za-z0-9_-]+)", url.path)
+    file_id = match[1] if match else parse_qs(url.query).get("id", [""])[0]
+    if re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
+        print(file_id)
+PY
+)"
+    log "downloading $label ROM" >&2
+    if [ -n "$drive_id" ]; then
+        log "resolving Google Drive file $drive_id through the confirmation downloader" >&2
+        run "$PY" "$HERE/lib/gdrive.py" "$drive_id" "$out" >&2
+    elif command -v aria2c >/dev/null; then
         run aria2c -x16 -s16 -o "$(basename "$out")" -d "$dst" "$url" >&2
     elif command -v curl >/dev/null; then
         run curl -L --fail -o "$out" "$url" >&2
@@ -147,35 +164,6 @@ download() {   # url dstdir label -> echoes path
         die "no downloader (need aria2c, curl or wget)"
     fi
     printf '%s\n' "$out"
-}
-
-unzip_find_payload() {   # zip dstdir label -> echoes path (payload.bin or dir)
-    local zip="$1" dst="$2" label="$3" ex="$2/${3}_zip"
-    mkdir -p "$ex"
-    local payload entries images=()
-    entries="$(unzip -Z1 "$zip")" || die "$label zip: cannot list archive"
-    payload="$(printf '%s\n' "$entries" | grep -m1 '\(^\|/\)payload\.bin$' || true)"
-    if [ -n "$payload" ] && ! grep -qE '(^|/)super\.img(\.0)?$' <<< "$entries"; then
-        log "found $payload in zip" >&2
-        run unzip -o -j "$zip" "$payload" -d "$ex" >&2 \
-            || die "$label zip: payload extraction failed"
-        printf '%s\n' "$ex/$(basename "$payload")"
-    else
-        mapfile -t images < <(printf '%s\n' "$entries" | grep -E '\.img(\.[0-9]+)?$' || true)
-        [ ${#images[@]} -gt 0 ] || die "$label zip: no payload.bin or partition/super images"
-        local entry name
-        local -A seen=()
-        for entry in "${images[@]}"; do
-            name="${entry##*/}"
-            [ -z "${seen[$name]:-}" ] || die "$label zip: duplicate image filename $name"
-            seen[$name]=1
-        done
-        run unzip -o -j "$zip" "${images[@]}" -d "$ex" >&2 \
-            || die "$label zip: image extraction failed"
-        compgen -G "$ex/*.img" >/dev/null || compgen -G "$ex/*.img.0" >/dev/null \
-            || die "$label zip: no payload.bin or partition/super images"
-        printf '%s\n' "$ex"
-    fi
 }
 
 resolve_input() {   # src dstdir label -> echoes local path (zip/bin/dir, as-is)
@@ -203,26 +191,22 @@ dump_payload() {   # input outdir label parts...
     local inp="$1" outdir="$2" label="$3"; shift 3
     local parts="$*"; parts="${parts// /,}"
     mkdir -p "$outdir"
+    inp="$("$PY" "$HERE/lib/rom_extract.py" "$inp" "$outdir")" || return 1
     if [ -d "$inp" ]; then
-        local payload
+        local payload super
+        super="$(super_source "$inp")" || return 1
+        if [ -n "$super" ]; then
+            printf '%s\n' "$inp"; return
+        fi
         payload="$(find "$inp" -type f -name payload.bin -print -quit)"
-        if [ -n "$payload" ] && [ -z "$(super_source "$inp")" ]; then
+        if [ -n "$payload" ]; then
+            log "$label: found payload at $payload" >&2
             inp="$payload"
         else
             printf '%s\n' "$inp"; return
         fi
     fi
-    local tool entries; tool="$(find_dumper || true)"
-    case "$inp" in
-        *.zip)
-            entries="$(unzip -Z1 "$inp")" || die "$label zip: cannot list archive"
-            if [ -z "$tool" ] || grep -qE '(^|/)super\.img(\.0)?$' <<< "$entries" \
-                || ! grep -qE '(^|/)payload\.bin$' <<< "$entries"; then
-                inp="$(unzip_find_payload "$inp" "$outdir" "$label")" || return 1
-                [ ! -d "$inp" ] || { printf '%s\n' "$inp"; return; }
-            fi
-            ;;
-    esac
+    local tool; tool="$(find_dumper || true)"
     if [ -n "$tool" ]; then
         log "extracting $parts from $(basename "$inp") with payload-dumper-rust" >&2
         quiet_run "$tool" "$inp" -o "$outdir" -i "$parts" >&2 || return 1
@@ -250,7 +234,7 @@ get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
     # a donor may ship one super.img instead of loose partitions -- as the
     # download itself, or inside its zip/directory. Pull the wanted partitions
     # out of its LP metadata (raw, sparse or split) and ignore the rest.
-    super="$(super_source "$imgdir")"
+    super="$(super_source "$imgdir")" || die "$label: super image search failed"
     if [ -n "$super" ]; then
         imgdir="$outdir/super"
         mkdir -p "$imgdir"
@@ -262,8 +246,10 @@ get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
     fi
 
     for p in "$@"; do
-        [ -f "$imgdir/$p.img" ] || die "$label: $p.img not produced"
-        printf -v "IMG_$p" '%s' "$imgdir/$p.img"
+        local images=()
+        mapfile -d '' -t images < <(find "$imgdir" -type f -name "$p.img" -print0)
+        [ ${#images[@]} -eq 1 ] || die "$label: expected one $p.img, found ${#images[@]} under $imgdir"
+        printf -v "IMG_$p" '%s' "${images[0]}"
     done
 }
 
@@ -274,9 +260,14 @@ super_source() {   # file-or-dir -> echoes a super image path, else nothing
         return
     fi
     [ -d "$src" ] || return 0
-    while IFS= read -r -d '' cand; do
-        super_is_metadata "$cand" && { printf '%s\n' "$cand"; return; }
-    done < <(find "$src" -type f \( -name super.img -o -name 'super.img.0' \) -print0)
+    local candidates=()
+    mapfile -d '' -t candidates < <(find "$src" -type f \( -name super.img -o -name 'super.img.0' \) -print0)
+    [ ${#candidates[@]} -le 1 ] || die "multiple super images found under $src; select one ROM folder"
+    for cand in "${candidates[@]}"; do
+        super_is_metadata "$cand" || die "invalid super image: $cand"
+        log "found super at $cand" >&2
+        printf '%s\n' "$cand"
+    done
     return 0
 }
 
@@ -409,16 +400,43 @@ detect_device_profile() {
     return 1
 }
 
-donor_os_major() {   # donor HyperOS major version from its unpacked properties
-    local f v
-    for f in "$WORK/system/system/build.prop" "$WORK/product/etc/build.prop" \
-             "$WORK/mi_ext/etc/build.prop"; do
+donor_os_major() {   # donor evidence only; never infer HyperOS from Android or flavor
+    "$PY" - "$WORK" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+versions = set()
+for relative in ("system/system/build.prop", "system/build.prop",
+                 "product/etc/build.prop", "mi_ext/etc/build.prop"):
+    path = Path(sys.argv[1]) / relative
+    if not path.is_file():
+        continue
+    for line in path.read_text(errors="replace").splitlines():
+        key, separator, value = line.partition("=")
+        if not separator:
+            continue
+        if key == "ro.mi.os.version.code" and value.strip() in ("2", "3", "4"):
+            versions.add(value.strip())
+        elif key.startswith("ro.mi.os.version.") or re.fullmatch(r"ro\.(?:\w+\.)?build\.version\.incremental", key):
+            match = re.search(r"OS([234])(?:\.|$)", value)
+            if match:
+                versions.add(match[1])
+if len(versions) == 1:
+    print(versions.pop())
+else:
+    sys.exit(1)  # Missing or conflicting donor evidence: no setup replacement.
+PY
+}
+
+donor_android_version() {
+    local f value
+    for f in "$WORK/system/system/build.prop" "$WORK/system/build.prop" \
+             "$WORK/product/etc/build.prop" "$WORK/mi_ext/etc/build.prop"; do
         [ -f "$f" ] || continue
-        v="$(grep -a -m1 -hE '^ro\.mi\.os\.version\.code=' "$f" 2>/dev/null \
-             | grep -oE '[0-9]+' | head -n1 || true)"
-        [ -n "$v" ] || v="$(grep -a -m1 -hE '^ro\.(system\.)?build\.version\.incremental=' "$f" \
-             2>/dev/null | grep -oE 'OS[0-9]+' | head -n1 | tr -d 'OS' || true)"
-        [ -n "$v" ] && { printf '%s\n' "$v"; return 0; }
+        value="$(grep -a -m1 -E '^ro\.(system\.)?build\.version\.release=' "$f" \
+                 | cut -d= -f2- | tr -d '\r' || true)"
+        [ -n "$value" ] && { printf '%s\n' "$value"; return 0; }
     done
     return 1
 }
@@ -516,6 +534,9 @@ unpack_erofs "$IMG_system_ext" "$WORK"
 unpack_erofs "$IMG_product" "$WORK"
 unpack_erofs "$IMG_mi_ext" "$WORK"
 MIEXT="$WORK/mi_ext"
+DONOR_OS_MAJOR="$(donor_os_major || true)"
+DONOR_ANDROID="$(donor_android_version || true)"
+log "detected donor: HyperOS ${DONOR_OS_MAJOR:-unknown}, Android ${DONOR_ANDROID:-unknown}"
 notify_stage build
 
 # 12-step assembly
@@ -586,12 +607,18 @@ if [ -d "$RES" ]; then
         [ -d "$part" ] || continue
         pname="$(basename "$part")"
         mkdir -p "$WORK/$pname"
-        cp -a "$part". "$WORK/$pname/"
+        if [ "$pname" = system_ext ] && [ "$DONOR_OS_MAJOR" != 3 ]; then
+            log "[SETUP] keeping donor Provision for HyperOS ${DONOR_OS_MAJOR:-unknown} / Android ${DONOR_ANDROID:-unknown}"
+            tar -C "$part" --exclude='./priv-app/Provision' -cf - . \
+                | tar -C "$WORK/$pname" -xf -
+        else
+            cp -a "$part". "$WORK/$pname/"
+        fi
     done
 fi
 
 # HyperOS 4 setup fix: apply after overlays so the donor's oat stays removed.
-if [ "${PORT_FLAVOR:-os4}" != os3 ] && [ "$(donor_os_major || true)" = 4 ]; then
+if [ "$DONOR_OS_MAJOR" = 4 ]; then
     log "[SETUP] replacing HyperOS 4 MIUIFindDeviceCN"
     # ponytail: pinned APK from Drive folder 1q-KLP7JYF5kAxNzBfLjoPtr34GXtdJqo;
     # update this file ID if the shared folder's replacement changes.
@@ -628,6 +655,8 @@ PY
         priv-app/MIUIFindDeviceCN system_file 0755
     run "$PY" "$HERE/lib/erofs_config.py" set "$WORK" product \
         priv-app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk system_file 0644
+else
+    log "[SETUP] skipping FindDevice replacement: donor HyperOS ${DONOR_OS_MAJOR:-unknown} / Android ${DONOR_ANDROID:-unknown}"
 fi
 
 # vendor line-based fixes

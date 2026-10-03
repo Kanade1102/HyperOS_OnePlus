@@ -31,11 +31,22 @@ This is medium compression, not a guaranteed 50% size reduction.
 ### Donor super unpacking
 
 `port.sh` accepts a bare raw/sparse `super.img`, local split
-`super.img.0` + numbered siblings, an image directory, or an image-only ZIP
-(including nested paths). ROM directories are scanned recursively for
-`super.img` / `super.img.0`, including `hyperos/super/super.img`; when none is
+`super.img.0` + numbered siblings, a ROM directory, or a ZIP/tar/tgz ROM.
+`lib/rom_extract.py` identifies archives by content (not the link's suffix),
+unpacks the entire ROM folder while preserving its paths, then scans recursively
+for `super.img` / `super.img.0`, including `hyperos/super/super.img`. When none is
 found, a nested `payload.bin` is used. Super takes priority when both are
-present in a directory or ZIP. Payload-only OTA ZIPs retain the payload path.
+present; nested loose partition images also work. Unsafe archive paths and
+ambiguous multiple super images fail clearly.
+
+- Drive ROM links use `lib/gdrive.py`'s confirmation flow instead of downloading
+  an expiring confirmation URL verbatim. HTML/quota pages and incomplete
+  downloads fail explicitly; existing cached outputs are preserved on failure.
+- Run `37121244554` downloaded an HTML page instead of its donor ZIP. A later
+  read-only check of that same donor file returned **Google Drive: Quota
+  exceeded**. A valid mirror or quota reset is still required for that input.
+- `python3 tests/test_gdrive.py`: confirmation routing, HTML/quota rejection,
+  incomplete downloads and previous-output preservation **passed**.
 
 - Extracts **`mi_ext`, `system`, `system_ext`, `product`** from the donor using
   `lib/super_extract.py`; `_a` / `_b` names become the existing unsuffixed
@@ -47,9 +58,10 @@ present in a directory or ZIP. Payload-only OTA ZIPs retain the payload path.
   `mi_ext/system` merge into product/system; its build properties merge into
   both. Final output remains the five images listed above.
 - Regression check: `python3 tests/test_super_extract.py` — **passed** with
-  synthetic raw/sparse/split fixtures, bare/directory/root/nested/split-ZIP
-  routing, payload-path preservation, missing/truncated inputs, duplicate ZIP
-  filenames, and generated OS3/OS4 shell syntax checks (including force-ADB).
+  synthetic raw/sparse/split fixtures, full ZIP/tgz/tar.xz extraction (including
+  misleading filename extensions), recursive super/payload selection, nested
+  loose images, unsafe archive rejection, missing/truncated inputs, ambiguous
+  super candidates, and generated OS3/OS4 shell syntax checks.
 - Native `lpmake` sparse fixtures: all four extracted partitions matched their
   input bytes, including slot-B images with empty slot-A entries.
 - Real HyperOS 4 donor super: `system` (933,691,392 bytes), `system_ext`
@@ -67,8 +79,13 @@ No full ROM build or physical-device validation was performed for this change.
   Pinned file ID: `1mr5vCaqtqUHpM4Peu4wTMMdj8XZCuTGQ`.
 - Removes obsolete APKs and the app's `oat` directory. APK mode `0644`, directory
   `0755`, root ownership and `system_file` labels pinned in EROFS metadata.
-- Runs only for detected HyperOS 4 donors in the OS4 flow. OS2/OS3, unknown
-  donor versions, and the OS3 flow do not download or replace this app.
+- Runs only for positively detected HyperOS 4 donors, independent of the
+  manually selected flavor. OS3 on Android 15/16, OS2, unknown or conflicting
+  donor OS evidence never downloads/replaces FindDevice. Android version alone
+  does not imply HyperOS 4. Detection is logged before any donor overlays.
+- Detected HyperOS 3 replaces `system_ext/priv-app/Provision` from RES,
+  including Android 15/16 donors. HyperOS 4 and unknown versions keep donor
+  Provision and its `oat` untouched, regardless of Android version.
 - Download and APK integrity validation finish before the donor app changes;
   failed downloads/invalid APKs stop the build with the original app preserved.
 - `python3 tests/test_finddevice.py`: replacement, cleanup, packed permissions,

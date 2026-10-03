@@ -50,16 +50,21 @@ verified folder under `devices/` is preferred. If none matches, the porter
 creates an in-memory automatic profile from the stock model, codename, density,
 market name and FOD props, then continues the build. `--device` remains an
 optional manual override (for example, `OnePlus13`).
-`--stock` and `--hyperos` accept a URL, an OTA/fastboot/recovery zip, a
-`payload.bin`, a raw/sparse/split super image, or a ROM directory. Directory
-scans find `super.img` anywhere (for example, `hyperos/super/super.img`), then
-fall back to a nested `payload.bin`; loose partition images still work.
-Super images take priority over payloads. The finished zip lands in `out/`.
+`--stock` and `--hyperos` accept a URL, a ZIP/tar/tgz ROM, `payload.bin`, a
+raw/sparse/split super image, or a ROM directory. Archives are detected by
+content, fully unpacked first, then scanned recursively for `super.img`
+(for example, `hyperos/super/super.img`). Without super, a nested `payload.bin`
+is used; loose partition images still work. Drive file links use confirmation-aware
+downloading; HTML error/quota pages fail clearly rather than becoming fake ZIPs.
+The finished zip lands in `out/`.
 
 HyperOS 4 builds replace the donor `product/priv-app/MIUIFindDeviceCN` APK from
 [the setup-fix Drive folder](https://drive.google.com/drive/folders/1q-KLP7JYF5kAxNzBfLjoPtr34GXtdJqo),
 remove stale `oat`, and set APK permissions to `0644` (directories `0755`).
-HyperOS 2/3 and the OS3 flow are unchanged.
+Only positively detected OS4 donors get this replacement; OS3 on Android
+15/16 and unknown versions skip it, regardless of the selected flavor.
+Detected OS3 replaces `system_ext/priv-app/Provision` from RES (Android 15/16).
+OS4 and unknown versions preserve donor Provision, regardless of Android version.
 
 OPlus Android 16 links containing `downloadCheck` are resolved automatically
 to their signed CDN URL before downloading, with the same retry behaviour as

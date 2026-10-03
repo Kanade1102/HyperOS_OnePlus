@@ -39,12 +39,17 @@ PRODUCT="$WORK/product"; DL="$WORK/_inputs"
 log() { printf '%s\\n' "$*"; }
 run() { "$@"; }
 die() { printf '%s\\n' "$*" >&2; exit 1; }
-''' + detector + fix + '''
+''' + detector + '''
+DONOR_OS_MAJOR="$(donor_os_major || true)"
+DONOR_ANDROID="$(donor_android_version || true)"
+''' + fix + '''
 "$PY" "$HERE/lib/erofs_config.py" sync "$WORK" product
 ''')
         cases = (("os4", "4", "ok", True), ("os4", "incremental", "ok", True),
                  ("os4", "3", "ok", False), ("os4", "2", "ok", False),
-                 ("os4", "unknown", "ok", False), ("os3", "4", "ok", False),
+                 ("os4", "unknown", "ok", False), ("os3", "4", "ok", True),
+                 ("os4", "os3-a16", "ok", False), ("os4", "os3-a15", "ok", False),
+                 ("os4", "os3-vs-os4", "ok", False),
                  ("os4", "4", "fail", False), ("os4", "4", "invalid", False))
         for index, (flavor, version, download, applies) in enumerate(cases):
             work = base / f"case {index}"
@@ -59,8 +64,14 @@ die() { printf '%s\\n' "$*" >&2; exit 1; }
             (work / "_inputs").mkdir()
             props = work / "system/system/build.prop"
             props.parent.mkdir(parents=True)
-            props.write_text("ro.system.build.version.incremental=17OS4.0.26\n" if version == "incremental"
-                             else f"ro.mi.os.version.code={version}\n" if version != "unknown" else "")
+            properties = {
+                "incremental": "ro.system.build.version.incremental=17OS4.0.26\nro.build.version.release=17\n",
+                "os3-a16": "ro.system.build.version.incremental=16OS3.0.301\nro.build.version.release=16\n",
+                "os3-a15": "ro.mi.os.version.name=OS3.0\nro.build.version.release=15\n",
+                "os3-vs-os4": "ro.mi.os.version.code=4\nro.build.version.incremental=16OS3.0.301\nro.build.version.release=16\n",
+                "unknown": "ro.build.version.release=17\n",
+            }
+            props.write_text(properties.get(version, f"ro.mi.os.version.code={version}\n"))
             config = work / "config/product_fs_config"
             config.parent.mkdir()
             config.write_text("product/priv-app/MIUIFindDeviceCN 1000 1000 0700\n"
@@ -93,6 +104,28 @@ die() { printf '%s\\n' "$*" >&2; exit 1; }
                 assert original.read_bytes() == b"original apk"
                 assert original.stat().st_mode & 0o777 == 0o600
                 assert old.exists() and (target / "oat/arm64/old.odex").exists()
+        overlay = text[text.index("# RES overlay"):text.index("# HyperOS 4 setup fix:")]
+        res = base / "RES"
+        (res / "system_ext/priv-app/Provision/oat/arm64").mkdir(parents=True)
+        (res / "system_ext/priv-app/Provision/Provision.apk").write_bytes(b"overlay Provision")
+        (res / "system_ext/priv-app/Provision/oat/arm64/Provision.odex").write_bytes(b"overlay oat")
+        (res / "system_ext/another-file").write_bytes(b"other overlay")
+        for os_version, android in (("4", "17"), ("4", "16"), ("3", "16"), ("3", "15"), ("", "17")):
+            work = base / f"overlay-{os_version}-{android}"
+            provision = work / "system_ext/priv-app/Provision"
+            (provision / "oat/arm64").mkdir(parents=True)
+            (provision / "oat/arm64/Provision.odex").write_bytes(b"donor oat")
+            (provision / "Provision.apk").write_bytes(b"donor Provision")
+            script = base / "overlay.sh"
+            script.write_text('''set -euo pipefail
+RES="$1"; WORK="$2"; DONOR_OS_MAJOR="$3"; DONOR_ANDROID="$4"
+log() { :; }
+''' + overlay)
+            subprocess.run(["bash", str(script), str(res), str(work), os_version, android], check=True)
+            preserve = os_version != "3"
+            assert (provision / "Provision.apk").read_bytes() == (b"donor Provision" if preserve else b"overlay Provision")
+            assert (provision / "oat/arm64/Provision.odex").read_bytes() == (b"donor oat" if preserve else b"overlay oat")
+            assert (work / "system_ext/another-file").read_bytes() == b"other overlay"
         for flavor in ("os3", "os4"):
             patched = base / f"{flavor}.sh"
             patched.write_text(text)
@@ -100,7 +133,7 @@ die() { printf '%s\\n' "$*" >&2; exit 1; }
                             str(patched)], env=dict(os.environ, PORT_FLAVOR=flavor, FORCE_ADB="1"), check=True)
             subprocess.run(["bash", "-n", str(patched)], check=True)
             assert patched.read_text().count("donor_os_major() {") == 1
-    print("PASS: OS4 FindDevice replacement, oat cleanup, modes/metadata, failures, OS2/OS3 skips")
+    print("PASS: OS4 FindDevice only; OS3 Provision replaced; OS4/unknown Provision preserved")
 
 
 if __name__ == "__main__":
