@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -109,6 +110,15 @@ def reason_from_log() -> str:
     return one_line(lines[-1]) if lines else "Mở GitHub Actions để xem log lỗi đầy đủ."
 
 
+def flavor() -> str:
+    value = os.getenv("PORT_FLAVOR", "os4").strip().lower()
+    return value if value in ("os3", "os4") else "os4"
+
+
+def os_label() -> str:
+    return "HyperOS " + flavor()[-1]
+
+
 def message(status: str) -> str:
     previous = read("last_status.txt")
     if status not in FINAL:
@@ -120,10 +130,19 @@ def message(status: str) -> str:
         f"lần thử {os.getenv('GITHUB_RUN_ATTEMPT')}" if os.getenv("GITHUB_RUN_ATTEMPT") else "",
         f"ID {os.getenv('GITHUB_RUN_ID')}" if os.getenv("GITHUB_RUN_ID") else "",
     ]
+    stages = [key for key, _ in STAGES]
+    reached = stages.index(previous) + 1 if previous in stages else 0
+    if status in stages:
+        reached = max(reached, stages.index(status) + 1)
+    if status == "success":
+        reached = len(stages)
+    updated = time.strftime("%H:%M:%S", time.localtime())
     lines = [
-        "<b>Build HyperOS 4</b>",
-        f"• <b>Trạng thái:</b> <code>{esc(marker)}</code> — <b>{esc(title)}</b>",
-        f"• <b>Mã build:</b> <code>{esc(build_id)}</code>",
+        f"<b>{esc(os_label())} port</b> — <b>{esc(title)}</b>",
+        f"• <b>Trạng thái:</b> <code>{esc(marker)}</code>"
+        f" · <b>Bước {reached}/{len(stages)}</b> · cập nhật {esc(updated)}",
+        f"• <b>Mã build:</b> <code>{esc(build_id)}</code>"
+        f" · <code>{esc(flavor())}</code>",
         f"• <b>Tiến trình:</b> {esc(progress(status, previous))}",
     ]
     fields = [
@@ -132,7 +151,6 @@ def message(status: str) -> str:
         ("Mã thiết bị", read("device_model.txt") or read("device_code.txt"), True),
         ("ROM nền", read("rom_version.txt"), True),
         ("File output", read("output_zip.txt"), True),
-        ("Kho lưu trữ", os.getenv("GITHUB_REPOSITORY", ""), True),
         ("Lượt chạy", " / ".join(x for x in run_bits if x), True),
     ]
     for label, value, code in fields:
@@ -174,10 +192,11 @@ def save_github_env(name: str, value: str) -> None:
 
 
 def final_alert(status: str) -> str:
+    label = os_label().upper()
     titles = {
-        "success": "✅ BUILD HYPEROS 4 HOÀN TẤT",
-        "fail": "❌ BUILD HYPEROS 4 THẤT BẠI",
-        "cancelled": "⛔ BUILD HYPEROS 4 ĐÃ HỦY",
+        "success": f"✅ {label} PORT HOÀN TẤT",
+        "fail": f"❌ {label} PORT THẤT BẠI",
+        "cancelled": f"⛔ {label} PORT ĐÃ HỦY",
     }
     lines = [
         f"<b>{titles[status]}</b>",

@@ -87,11 +87,15 @@ jobs:
       BUILDER_ID: ${{ inputs.builder_id }}
       BASE_ROM_URL: ${{ inputs.stock_url }}
       PORT_ROM_URL: ${{ inputs.hyperos_url }}
+      PORT_FLAVOR: ${{ inputs.port_flavor }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Send start notification
+        # always(): the step must run even though it sits before the build; it
+        # only edits the Telegram message the bot already created.
+        if: always()
         continue-on-error: true
         run: python3 scripts/notify.py start
 
