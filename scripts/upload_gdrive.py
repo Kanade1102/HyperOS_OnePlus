@@ -19,6 +19,10 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
 DRIVE_SCOPE = ["https://www.googleapis.com/auth/drive"]
+# OAuth/device-flow clients (TV & Limited Input) cannot be granted the broad
+# drive scope -- Google rejects it as an invalid device flow scope. The
+# per-file scope below is the only one they accept.
+OAUTH_SCOPE = ["https://www.googleapis.com/auth/drive.file"]
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 RETRYABLE_HTTP = {429, 500, 502, 503, 504}
 
@@ -121,7 +125,7 @@ def get_credentials() -> Credentials:
             token_uri=authorized.get("token_uri") or TOKEN_URI,
             client_id=authorized["client_id"],
             client_secret=authorized["client_secret"],
-            scopes=DRIVE_SCOPE,
+            scopes=OAUTH_SCOPE,
         )
         # Always refresh on the runner. This avoids stale access tokens copied
         # into the secret and proves the refresh token is usable before a large
@@ -177,7 +181,32 @@ def main() -> int:
         fields="id,name,webViewLink",
         supportsAllDrives=True,
     )
-    uploaded = _upload_with_retry(request)
+    try:
+        uploaded = _upload_with_retry(request)
+    except HttpError as exc:
+        # The drive.file scope only exposes app-created files, so a target
+        # folder the app never touched can come back as 403/404. Create the
+        # file first (app-owned) and then file it into the folder.
+        if getattr(exc.resp, "status", None) not in (403, 404):
+            raise
+        print(
+            f"Google Drive folder {folder_id} not writable under drive.file; "
+            "uploading then moving",
+            file=sys.stderr,
+        )
+        media = MediaFileUpload(
+            str(rom), mimetype="application/zip", resumable=True, chunksize=64 * 1024 * 1024
+        )
+        uploaded = _upload_with_retry(
+            service.files().create(
+                body={"name": rom.name}, media_body=media, fields="id,name"
+            )
+        )
+        uploaded = service.files().update(
+            fileId=uploaded["id"],
+            addParents=folder_id,
+            fields="id,name,webViewLink",
+        ).execute()
     file_id = uploaded["id"]
     url = uploaded.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
     info_dir = Path("build_info")

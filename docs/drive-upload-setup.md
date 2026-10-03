@@ -26,9 +26,15 @@ https://console.cloud.google.com/apis/library/drive.googleapis.com -> Enable.
 CID='<client id>'
 curl -s -X POST https://oauth2.googleapis.com/device/code \
   -d client_id="$CID" \
-  -d scope=https://www.googleapis.com/auth/drive | tee dc.json
+  -d scope=https://www.googleapis.com/auth/drive.file | tee dc.json
 ```
 Returns `device_code`, `user_code`, `verification_url`, `interval`.
+
+Use **`drive.file`**, not `drive`. Google's device flow rejects clients asking for
+the broad `drive` scope with `invalid_scope`; `drive.file` is the widest scope a
+TV/limited-input client can be granted. It only exposes files the app itself
+creates, so `scripts/upload_gdrive.py` uploads first and then moves the file into
+the target folder (`GDRIVE_FOLDER_ID` must be writable by that account).
 
 ## 5. Approve on the phone
 Open https://www.google.com/device (or the returned `verification_url`),
@@ -75,6 +81,11 @@ gh secret set PIXELDRAIN_API_KEY --repo Kanade1102/HyperOS_OnePlus --body '<key>
 |---|---|---|
 | `access_denied` / "Access blocked" | Gmail missing from Test users, or Workspace/org project | step 2, or use a personal-Gmail project |
 | `invalid_client` "Invalid client type" | client is Desktop/Web, not TV | step 1 |
+| `invalid_scope` on device/code | asked for `drive` instead of `drive.file` | step 4 |
 | `invalid_grant` repeatedly | device code expired (~30 min) | redo step 4 |
 | uploads fail after ~7 days | app in Testing | Publish app (step 2) |
 | Drive 404 on upload | folder not owned/shared with the account | share folder with the same Gmail |
+
+## Verify the secrets without a full build
+Actions -> **Drive credential check** -> Run workflow. It uploads a tiny probe
+file through the same `scripts/upload_gdrive.py` and prints the resulting URL.

@@ -1,0 +1,35 @@
+name: Drive credential check
+
+# Verifies the Google Drive secrets by uploading a tiny throwaway file. Cheap
+# and fast: no ROM download, no port run. Run it after rotating credentials.
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Drive client
+        run: python3 -m pip install --disable-pip-version-check --quiet google-api-python-client google-auth
+
+      - name: Upload probe file
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_OAUTH_CREDENTIALS_JSON: ${{ secrets.GOOGLE_OAUTH_CREDENTIALS_JSON }}
+          GOOGLE_OAUTH_REFRESH_TOKEN: ${{ secrets.GOOGLE_OAUTH_REFRESH_TOKEN }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GDRIVE_FOLDER_ID" ]; then
+            echo "::error::GDRIVE_FOLDER_ID is not set."; exit 1
+          fi
+          if [ -z "$GOOGLE_SERVICE_ACCOUNT_JSON" ] && [ -z "$GOOGLE_OAUTH_CREDENTIALS_JSON" ]; then
+            echo "::error::No Google Drive credentials are set."; exit 1
+          fi
+          echo "drive-credential-check $(date -u +%FT%TZ)" > probe.zip
+          python3 scripts/upload_gdrive.py probe.zip
+          echo "--- output_url.txt ---"
+          cat build_info/output_url.txt
