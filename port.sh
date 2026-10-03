@@ -153,13 +153,13 @@ PY
     log "downloading $label ROM" >&2
     if [ -n "$drive_id" ]; then
         log "resolving Google Drive file $drive_id through the confirmation downloader" >&2
-        run "$PY" "$HERE/lib/gdrive.py" "$drive_id" "$out" >&2
+        run "$PY" "$HERE/lib/gdrive.py" "$drive_id" "$out" >&2 || return 1
     elif command -v aria2c >/dev/null; then
-        run aria2c -x16 -s16 -o "$(basename "$out")" -d "$dst" "$url" >&2
+        run aria2c -x16 -s16 -o "$(basename "$out")" -d "$dst" "$url" >&2 || return 1
     elif command -v curl >/dev/null; then
-        run curl -L --fail -o "$out" "$url" >&2
+        run curl -L --fail -o "$out" "$url" >&2 || return 1
     elif command -v wget >/dev/null; then
-        run wget -O "$out" "$url" >&2
+        run wget -O "$out" "$url" >&2 || return 1
     else
         die "no downloader (need aria2c, curl or wget)"
     fi
@@ -173,7 +173,7 @@ resolve_input() {   # src dstdir label -> echoes local path (zip/bin/dir, as-is)
         http://*|https://*)
             if [[ "$src" == *"downloadCheck"* ]]; then
                 log "detected OPlus protected OTA link; resolving CDN URL" >&2
-                src="$(decrypt_oplus_link "$src")"
+                src="$(decrypt_oplus_link "$src")" || return 1
             fi
             download "$src" "$dst" "$label"
             ;;
@@ -490,8 +490,8 @@ prop_set() {   # file key value ; replace key=... (append if absent)
 
 log "== resolving inputs =="
 notify_stage download
-STOCK_SRC="$(resolve_input "$STOCK" "$DL" stock)"
-HOS4_SRC="$(resolve_input "$HOS4" "$DL" hyperos)"
+STOCK_SRC="$(resolve_input "$STOCK" "$DL" stock)" || die "stock: ROM download failed (see error above)"
+HOS4_SRC="$(resolve_input "$HOS4" "$DL" hyperos)" || die "hyperos: ROM download failed (see error above)"
 
 log "run: $(basename "$0")  flavor=${PORT_FLAVOR:-base}  date=$(date -Is)"
 log "stock=$STOCK_SRC"

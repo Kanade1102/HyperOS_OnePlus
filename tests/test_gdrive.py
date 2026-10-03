@@ -63,20 +63,30 @@ assert sys.argv[1] == "file-id"
 Path(sys.argv[2]).write_bytes(b"downloaded binary")
 ''')
         text = (ROOT / "port.sh").read_text()
-        helper = text[text.index("download() {"):text.index("resolve_input() {")]
+        helper = text[text.index("download() {"):text.index("find_dumper() {")]
         shell = base / "download.sh"
         shell.write_text('''set -euo pipefail
 HERE="$1"; PY="$2"
 log() { :; }
 run() { "$@"; }
 die() { exit 1; }
-''' + helper + '''download "$3" "$4" hyperos
+''' + helper + '''source="$(resolve_input "$3" "$4" hyperos)" || exit 1
+printf '%s\\n' "$source"
 ''')
         for url in ("https://drive.google.com/file/d/file-id/view?usp=sharing",
                     "https://drive.usercontent.google.com/download?id=file-id&export=download&confirm=expired"):
             result = subprocess.run(["bash", str(shell), str(here), sys.executable, url, str(base)],
                                     capture_output=True, text=True, check=True)
             assert Path(result.stdout.strip()).read_bytes() == b"downloaded binary"
+        (here / "lib/gdrive.py").write_text('''import sys
+sys.exit("Google Drive returned HTML, not the file")
+''')
+        result = subprocess.run(["bash", str(shell), str(here), sys.executable,
+                                 "https://drive.google.com/file/d/file-id/view", str(base)],
+                                capture_output=True, text=True)
+        assert result.returncode != 0, "download failure was swallowed by command substitution"
+        assert not result.stdout.strip(), "failed download emitted a successful input path"
+        assert "Google Drive returned HTML" in result.stderr
     print("PASS: Drive confirmation, HTML/quota rejection, incomplete downloads, Drive URL routing")
 
 
