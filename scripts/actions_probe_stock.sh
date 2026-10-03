@@ -82,11 +82,11 @@ resolve_stock() {
             esac
             log "downloading stock ROM once for probe + build" >&2
             if command -v aria2c >/dev/null 2>&1; then
-                aria2c -x16 -s16 -o "$(basename "$out")" -d "$DL" "$url" >&2
+                aria2c -x16 -s16 -o "$(basename "$out")" -d "$DL" "$url" >&2 || return 1
             elif command -v curl >/dev/null 2>&1; then
-                curl -L --fail -o "$out" "$url" >&2
+                curl -L --fail -o "$out" "$url" >&2 || return 1
             else
-                wget -O "$out" "$url" >&2
+                wget -O "$out" "$url" >&2 || return 1
             fi
             printf '%s\n' "$out"
             ;;
@@ -102,11 +102,12 @@ STOCK="$(resolve_stock "$SRC")"
 # payload-dumper-rust is installed by requirements.sh and reads a ROM zip or
 # payload.bin directly.  Extract each partition independently so a missing
 # optional partition never aborts the probe.
-PARTS=(vendor odm my_product system_ext product)
+PARTS=(vendor odm my_manifest my_product)
 EXTRACTED=0
 PAYLOAD_CACHE=""
 
 ensure_payload_cache() {
+    [ -f "$DL/payload.bin" ] && { printf '%s\n' "$DL/payload.bin"; return 0; }
     [ -n "$PAYLOAD_CACHE" ] && { printf '%s\n' "$PAYLOAD_CACHE"; return 0; }
     case "$STOCK" in
         *.zip)
@@ -122,7 +123,7 @@ ensure_payload_cache() {
 }
 
 for part in "${PARTS[@]}"; do
-    partdir="$IMG/$part"
+    partdir="$IMG"
     mkdir -p "$partdir"
     image=""
 
@@ -145,6 +146,10 @@ for part in "${PARTS[@]}"; do
         continue
     fi
 
+    if [ "$image" != "$IMG/$part.img" ]; then
+        cp --reflink=auto "$image" "$IMG/$part.img"
+        image="$IMG/$part.img"
+    fi
     log "unpacking stock $part.img for metadata"
     if "$EXTRACT" -i "$image" -x -s -f -o "$ROOT" >/dev/null 2>&1; then
         EXTRACTED=$((EXTRACTED + 1))
@@ -159,17 +164,22 @@ log "scanning unpacked stock ROM"
 "$PY" "$HERE/scripts/probe_unpacked.py" "$ROOT" --out-dir "$REPORT" --shell > "$REPORT/probe.env"
 cat "$REPORT/probe_report.txt"
 
-# GitHub step outputs.  The build reuses the already-downloaded stock archive,
-# avoiding a second network download.
+# Keep extracted components for the build; remove only our temporary downloads.
+# Missing required hardware images must preserve the source for normal fallback.
+for part in "${PARTS[@]}"; do
+    [ -s "$IMG/$part.img" ] || { warn "stock $part missing; archive kept for fallback"; exit 1; }
+done
+rm -rf "$DL" "$ROOT"
+log "removed stock archive/payload; retained vendor, odm, my_manifest, my_product"
+
+# GitHub step outputs. Build directly from the already-extracted components.
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
     {
-        printf 'stock_path=%s\n' "$STOCK"
+        printf 'stock_path=%s\n' "$IMG"
         printf 'probe_conf=%s\n' "$REPORT/device.conf.generated"
         printf 'probe_json=%s\n' "$REPORT/probe.json"
         printf 'probe_report=%s\n' "$REPORT/probe_report.txt"
     } >> "$GITHUB_OUTPUT"
 fi
 
-# Large probe images/root are no longer needed. Keep only the tiny reports.
-rm -rf "$IMG" "$ROOT"
-log "probe complete: $REPORT"
+log "probe complete: $REPORT; stock components: $IMG"

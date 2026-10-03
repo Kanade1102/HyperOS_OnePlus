@@ -112,13 +112,9 @@ donor_etc_block = r'''# [13] HyperOS 2/3 donors: take vendor/etc/{group,passwd} 
 # services referencing it. HyperOS 4 donors keep the stock OnePlus files, i.e.
 # exactly the behavior from before this step existed.
 # ACTIONS_DONOR_VENDOR_ETC_BEGIN
-donor_vendor_image() {   # echoes the DONOR vendor.img (never the stock one)
-    local out="$DL/hyperos_img/vendor.img" src="$HOS4_SRC"
-    [ -d "$src" ] && src="$src/vendor.img"
-    [ -f "$src" ] && { printf '%s\n' "$src"; return 0; }
-    [ -f "$out" ] && { printf '%s\n' "$out"; return 0; }
-    ( dump_payload "$HOS4_SRC" "$DL/hyperos_img" hyperos vendor >/dev/null 2>&1 ) || return 1
-    [ -f "$out" ] && printf '%s\n' "$out"
+donor_vendor_image() {   # retained DONOR component, never the stock image
+    [ -f "${IMG_donor_vendor:-}" ] || return 1
+    printf '%s\n' "$IMG_donor_vendor"
 }
 
 donor_vendor_file() {   # rel dest -> single-file extract from donor vendor image
@@ -157,6 +153,7 @@ case "${OS_MAJOR:-}" in
             > "$HERE/build_info/rom_version.txt"
         ;;
 esac
+cleanup_download "${IMG_donor_vendor:-}"
 # ACTIONS_DONOR_VENDOR_ETC_END
 
 '''

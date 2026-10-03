@@ -165,7 +165,7 @@ def main():
         helpers = text[text.index("resolve_input() {"):text.index("unpack_erofs() {")]
         shell = base / "helpers.sh"
         shell.write_text('''set -euo pipefail
-HERE="$1"; PY="$2"
+HERE="$1"; PY="$2"; DL="$4"
 log() { printf '%s\\n' "$*" >&2; }
 run() { "$@"; }
 quiet_run() { "$@"; }
@@ -250,13 +250,14 @@ for p in "${parts[@]}"; do printf payload > "$3/$p.img"; done
                 assert Path(path).read_bytes() == expected[part]
             assert not marker.exists(), "image inputs called payload-dumper"
             if source.name.startswith(("full-rom.", "download-")):
-                assert list(out.rglob("rom-info.txt")), "ROM folder was not fully unpacked"
+                assert not list(out.glob("rom-*")), "temporary ROM tree not released after extracting components"
+            assert source.exists(), "user original must not be deleted"
         payload = base / "payload.zip"
         with zipfile.ZipFile(payload, "w") as z:
             z.writestr("payload.bin", b"payload")
         result = run(["bash", str(shell), str(ROOT), sys.executable,
                       str(payload), str(base / "payload-out")], env=env)
-        assert marker.read_text() == "called\n"
+        assert marker.read_text() == "called\ncalled\n"
         for path in result.stdout.strip().splitlines():
             assert Path(path).read_bytes() == b"payload"
         payload_dir = base / "payload-rom"
@@ -264,7 +265,7 @@ for p in "${parts[@]}"; do printf payload > "$3/$p.img"; done
         (payload_dir / "hyperos/ota/payload.bin").write_bytes(b"payload")
         result = run(["bash", str(shell), str(ROOT), sys.executable,
                       str(payload_dir), str(base / "payload-folder-out")], env=env)
-        assert marker.read_text() == "called\ncalled\n"
+        assert marker.read_text() == "called\n" * 4
         for path in result.stdout.strip().splitlines():
             assert Path(path).read_bytes() == b"payload"
         duplicate = base / "duplicate.zip"

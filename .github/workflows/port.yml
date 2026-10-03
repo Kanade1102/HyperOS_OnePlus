@@ -107,7 +107,12 @@ jobs:
 
       - name: Free up disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          # Dedicated disposable runner: these SDKs are unrelated to ROM builds.
+          sudo rm -rf /usr/share/dotnet /usr/local/share/dotnet /opt/ghc \
+            /usr/local/lib/android /opt/hostedtoolcache /usr/share/swift \
+            /usr/local/.ghcup /opt/az /opt/microsoft /usr/local/share/powershell || true
+          sudo docker image prune --all --force || true
+          sudo apt-get clean
           df -h
 
       - name: Auto-probe stock ROM
@@ -119,6 +124,14 @@ jobs:
           chmod +x scripts/actions_probe_stock.sh
           if ! scripts/actions_probe_stock.sh "$STOCK_INPUT" "$GITHUB_WORKSPACE/.auto_probe" 2>&1 | tee -a build_action.log; then
             echo "::warning::Automatic stock-ROM probe failed; continuing with normal profile detection."
+            # Failed probe caches must not duplicate the fallback download/extraction.
+            if [ -s "$GITHUB_WORKSPACE/.auto_probe/images/vendor.img" ] && [ -s "$GITHUB_WORKSPACE/.auto_probe/images/odm.img" ] \
+              && [ -s "$GITHUB_WORKSPACE/.auto_probe/images/my_manifest.img" ] && [ -s "$GITHUB_WORKSPACE/.auto_probe/images/my_product.img" ]; then
+              STOCK_INPUT="$GITHUB_WORKSPACE/.auto_probe/images"
+            else
+              rm -rf "$GITHUB_WORKSPACE/.auto_probe/images"
+            fi
+            rm -rf "$GITHUB_WORKSPACE/.auto_probe/download" "$GITHUB_WORKSPACE/.auto_probe/root"
             echo "stock_path=$STOCK_INPUT" >> "$GITHUB_OUTPUT"
             echo "probe_conf=" >> "$GITHUB_OUTPUT"
             echo "probe_json=" >> "$GITHUB_OUTPUT"

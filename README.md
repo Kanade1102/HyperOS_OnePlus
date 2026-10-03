@@ -58,6 +58,13 @@ is used; loose partition images still work. Drive file links use confirmation-aw
 downloading; HTML error/quota pages fail clearly rather than becoming fake ZIPs.
 The finished zip lands in `out/`.
 
+Stock processing keeps only `vendor`, `odm`, `my_manifest`, and `my_product`;
+stock `system` / `system_ext` / `product` are not extracted. Actions reuses
+these probe components, deletes temporary stock ZIP/payload caches, then starts
+the donor download. Donor archives/super trees and unpacked input images are
+released as soon as their components are consumed. User-supplied originals are
+preserved; `--keep-work` keeps assembled trees, not redundant download caches.
+
 HyperOS 4 builds replace the donor `product/priv-app/MIUIFindDeviceCN` APK from
 [the setup-fix Drive folder](https://drive.google.com/drive/folders/1q-KLP7JYF5kAxNzBfLjoPtr34GXtdJqo),
 remove stale `oat`, and set APK permissions to `0644` (directories `0755`).

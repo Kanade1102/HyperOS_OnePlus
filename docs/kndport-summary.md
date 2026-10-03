@@ -50,7 +50,8 @@ ambiguous multiple super images fail clearly.
 
 - Extracts **`mi_ext`, `system`, `system_ext`, `product`** from the donor using
   `lib/super_extract.py`; `_a` / `_b` names become the existing unsuffixed
-  image filenames. Donor vendor/odm are not selected by this call.
+  image filenames. Optional donor `vendor` is retained separately only for
+  OS2/OS3 account-file copying; stock vendor/odm remain the hardware base.
 - Streams LP extents in bounded chunks, without `lpunpack`, `simg2img`, or a
   fully expanded temporary super image. Sparse RAW/FILL/DONT_CARE chunks and
   LP ZERO extents are supported; incomplete inputs fail instead of being padded.
@@ -70,6 +71,31 @@ ambiguous multiple super images fail clearly.
   `lpunpack` outputs; EROFS signatures verified.
 
 No full ROM build or physical-device validation was performed for this change.
+
+### Disk usage / stock components
+
+Run `37126488656` started with about 32 GiB free, then retained stock ZIP,
+unpacked payload, donor ZIP and donor super simultaneously. Super extraction
+failed with `No space left on device`.
+
+- Stock probe/build extract only `vendor`, `odm`, `my_manifest`, `my_product`;
+  never stock `system`, `system_ext`, or `product`. Actions reuses the probe's
+  component directory instead of dumping the stock archive again.
+- After successful stock component extraction, generated stock downloads and
+  payload caches are deleted. Tiny probe reports and component images remain.
+  Local user-supplied original ROM files are not deleted.
+- Stock OTA ZIPs use direct selective Rust extraction, avoiding a second full
+  payload copy. Local fallback archive extraction filters stock component images.
+- Stock processing completes before donor download. Donor archives are removed
+  after unpacking; temporary super trees after selected component extraction;
+  generated partition images after successful EROFS unpacking. Optional donor
+  vendor remains until the account-file step finishes.
+- Raw super zero-filled regions are written as filesystem holes instead of
+  allocated zeros. Sparse-reader behavior and extracted bytes remain unchanged.
+- CI frees additional unused SDK/container storage on its disposable runner.
+- `python3 tests/test_disk_usage.py`: selective stock extraction, probe reuse,
+  cache cleanup, sparse disk allocation and user-original preservation **passed**.
+  No hosted full-build rerun was performed for this change.
 
 ### HyperOS 4 setup fix — MIUIFindDeviceCN
 

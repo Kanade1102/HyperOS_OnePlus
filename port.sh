@@ -191,7 +191,19 @@ dump_payload() {   # input outdir label parts...
     local inp="$1" outdir="$2" label="$3"; shift 3
     local parts="$*"; parts="${parts// /,}"
     mkdir -p "$outdir"
-    inp="$("$PY" "$HERE/lib/rom_extract.py" "$inp" "$outdir")" || return 1
+    # Stock OTA ZIPs stay compressed: rust extracts only requested components.
+    local tool; tool="$(find_dumper || true)"
+    if [ "$label" = stock ] && [ -n "$tool" ] && [ -f "$inp" ] \
+        && "$PY" -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.exit(not any(n.rsplit("/",1)[-1]=="payload.bin" for n in z.namelist()))' "$inp" 2>/dev/null; then
+        log "extracting stock components $parts directly from OTA ZIP" >&2
+        quiet_run "$tool" "$inp" -o "$outdir" -i "$parts" >&2 || return 1
+        printf '%s\n' "$outdir"; return
+    fi
+    if [ "$label" = stock ]; then
+        inp="$("$PY" "$HERE/lib/rom_extract.py" "$inp" "$outdir" "$@")" || return 1
+    else
+        inp="$("$PY" "$HERE/lib/rom_extract.py" "$inp" "$outdir")" || return 1
+    fi
     if [ -d "$inp" ]; then
         local payload super
         super="$(super_source "$inp")" || return 1
@@ -206,7 +218,6 @@ dump_payload() {   # input outdir label parts...
             printf '%s\n' "$inp"; return
         fi
     fi
-    local tool; tool="$(find_dumper || true)"
     if [ -n "$tool" ]; then
         log "extracting $parts from $(basename "$inp") with payload-dumper-rust" >&2
         quiet_run "$tool" "$inp" -o "$outdir" -i "$parts" >&2 || return 1
@@ -219,7 +230,7 @@ dump_payload() {   # input outdir label parts...
 
 get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
     local resolved="$1" outdir="$2" label="$3"; shift 3
-    local p imgdir args=() super
+    local p imgdir source args=() super
     if [ -d "$resolved" ]; then
         imgdir="$(dump_payload "$resolved" "$outdir" "$label" "$@")" \
             || die "$label: image extraction failed"
@@ -231,11 +242,14 @@ get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
             || die "$label: image extraction failed"
     fi
 
+    source="$imgdir"
+
     # a donor may ship one super.img instead of loose partitions -- as the
     # download itself, or inside its zip/directory. Pull the wanted partitions
     # out of its LP metadata (raw, sparse or split) and ignore the rest.
     super="$(super_source "$imgdir")" || die "$label: super image search failed"
     if [ -n "$super" ]; then
+        [ "$source" = "$resolved" ] || cleanup_download "$resolved"
         imgdir="$outdir/super"
         mkdir -p "$imgdir"
         for p in "$@"; do args+=(-p "$p"); done
@@ -251,6 +265,38 @@ get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
         [ ${#images[@]} -eq 1 ] || die "$label: expected one $p.img, found ${#images[@]} under $imgdir"
         printf -v "IMG_$p" '%s' "${images[0]}"
     done
+    if [ "$label" = hyperos ]; then
+        # Optional donor vendor is only an account-file source for OS2/OS3.
+        local donor_source="$super"
+        IMG_donor_vendor=""
+        if [ -z "$donor_source" ]; then
+            IMG_donor_vendor="$(find "$source" -type f -name vendor.img -print -quit)"
+            donor_source="$(find "$outdir" -type f -name payload.bin -print -quit)"
+            if [ -z "$donor_source" ] && [ -d "$resolved" ]; then
+                donor_source="$(find "$resolved" -type f -name payload.bin -print -quit)"
+            fi
+            [ -n "$donor_source" ] || [ ! -f "$resolved" ] || donor_source="$resolved"
+        fi
+        if [ -z "$IMG_donor_vendor" ] && [ -n "$donor_source" ]; then
+            IMG_donor_vendor="$(
+                get_images "$donor_source" "$outdir/donor_vendor" donor_vendor vendor >&2
+                printf '%s\n' "$IMG_vendor"
+            )" || { IMG_donor_vendor=""; log "donor vendor unavailable; stock account files kept" >&2; }
+        fi
+    fi
+    [ "$source" = "$resolved" ] || cleanup_download "$resolved"
+    if [ -n "$super" ]; then
+        if [ -d "$source" ]; then
+            case "$source" in "$outdir"/rom-*) rm -rf -- "$source" ;; esac
+        else
+            cleanup_download "$source"
+        fi
+    else
+        # An extracted OTA payload is no longer needed once components exist.
+        local payload
+        while IFS= read -r -d '' payload; do cleanup_download "$payload"; done \
+            < <(find "$outdir" -type f -name payload.bin -print0)
+    fi
 }
 
 super_source() {   # file-or-dir -> echoes a super image path, else nothing
@@ -276,7 +322,18 @@ super_is_metadata() {   # path -> 0 when it parses as Android LP (super) metadat
     "$PY" "$HERE/lib/super_extract.py" "$1" --list >/dev/null 2>&1
 }
 
-unpack_erofs() { log "unpacking $(basename "$1")"; quiet_run "$EXTRACT" -i "$1" -x -s -f -o "$2"; }
+cleanup_download() {   # Only delete temporary inputs inside this build's input tree.
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    local path; path="$(realpath -- "$1")" || return 1
+    case "$path" in "$DL"/*) rm -f -- "$path" ;; esac
+    return 0
+}
+
+unpack_erofs() {
+    log "unpacking $(basename "$1")"
+    quiet_run "$EXTRACT" -i "$1" -x -s -f -o "$2" || return 1
+    cleanup_download "$1"
+}
 
 config_value() { # config-file key
     sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | head -n1 | sed 's/[[:space:]]*$//'
@@ -491,17 +548,15 @@ prop_set() {   # file key value ; replace key=... (append if absent)
 log "== resolving inputs =="
 notify_stage download
 STOCK_SRC="$(resolve_input "$STOCK" "$DL" stock)" || die "stock: ROM download failed (see error above)"
-HOS4_SRC="$(resolve_input "$HOS4" "$DL" hyperos)" || die "hyperos: ROM download failed (see error above)"
 
 log "run: $(basename "$0")  flavor=${PORT_FLAVOR:-base}  date=$(date -Is)"
 log "stock=$STOCK_SRC"
-log "hyperos=$HOS4_SRC"
 log "work=$WORK  out=$OUT"
 
-log "== extracting payloads =="
+log "== extracting stock components (no system/system_ext/product) =="
 notify_stage unpack
-get_images "$STOCK_SRC" "$DL/stock_img" stock vendor odm
-get_images "$HOS4_SRC" "$DL/hyperos_img" hyperos system system_ext product mi_ext
+get_images "$STOCK_SRC" "$DL/stock_img" stock vendor odm my_manifest my_product
+cleanup_download "$STOCK_SRC"
 
 log "== unpacking stock identity =="
 unpack_erofs "$IMG_vendor" "$WORK"
@@ -527,6 +582,15 @@ printf '%s\n' "${DEV_name:-$DEVICE}" > "$HERE/build_info/device_name.txt"
 printf '%s\n' "${DEV_model:-$DEVICE}" > "$HERE/build_info/device_model.txt"
 printf '%s\n' "$DEVICE" > "$HERE/build_info/device_code.txt"
 printf '%s\n' "HyperOS 4 / OnePlus base" > "$HERE/build_info/rom_version.txt"
+
+log "== resolving donor after stock cleanup =="
+notify_stage download
+HOS4_SRC="$(resolve_input "$HOS4" "$DL" hyperos)" || die "hyperos: ROM download failed (see error above)"
+log "hyperos=$HOS4_SRC"
+notify_stage unpack
+get_images "$HOS4_SRC" "$DL/hyperos_img" hyperos system system_ext product mi_ext
+# Optional donor vendor was retained for OS2/OS3 accounts without replacing stock vendor.
+HOS4_SRC="$(dirname "$IMG_system")"
 
 log "== unpacking remaining images =="
 unpack_erofs "$IMG_system" "$WORK"
