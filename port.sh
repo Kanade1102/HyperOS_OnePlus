@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # HyperOS (2-4) -> OnePlus auto-porter (multi-device; see devices/).
 #   ./port.sh --stock <stock-rom> --hyperos <hyperos-rom> [--device <profile>]
-# Inputs: URL, zip, payload.bin or an unpacked directory.
+# Inputs: URL, zip, payload.bin, super.img (raw/sparse/split) or an image directory.
 
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -133,7 +133,8 @@ download() {   # url dstdir label -> echoes path
     local url="$1" dst="$2" label="$3" out
     out="$dst/${label}_download"
     case "${url%%\?*}" in
-        *.zip) out="$out.zip";; *.bin) out="$out.bin";; *) out="$out.zip";;
+        *.zip) out="$out.zip";; *.bin) out="$out.bin";;
+        *.img) out="$out.img";; *) out="$out.zip";;
     esac
     log "downloading $label ROM: $url" >&2
     if command -v aria2c >/dev/null; then
@@ -151,15 +152,28 @@ download() {   # url dstdir label -> echoes path
 unzip_find_payload() {   # zip dstdir label -> echoes path (payload.bin or dir)
     local zip="$1" dst="$2" label="$3" ex="$2/${3}_zip"
     mkdir -p "$ex"
-    local payload
-    payload="$(unzip -Z1 "$zip" 2>/dev/null | grep -m1 '\(^\|/\)payload\.bin$' || true)"
+    local payload entries images=()
+    entries="$(unzip -Z1 "$zip")" || die "$label zip: cannot list archive"
+    payload="$(printf '%s\n' "$entries" | grep -m1 '\(^\|/\)payload\.bin$' || true)"
     if [ -n "$payload" ]; then
         log "found $payload in zip" >&2
-        run unzip -o -j "$zip" "$payload" -d "$ex" >&2
+        run unzip -o -j "$zip" "$payload" -d "$ex" >&2 \
+            || die "$label zip: payload extraction failed"
         printf '%s\n' "$ex/$(basename "$payload")"
     else
-        run unzip -o "$zip" '*.img' -d "$ex" >&2 || true
-        ls "$ex"/*.img >/dev/null 2>&1 || die "$label zip: no payload.bin and no *.img"
+        mapfile -t images < <(printf '%s\n' "$entries" | grep -E '\.img(\.[0-9]+)?$' || true)
+        [ ${#images[@]} -gt 0 ] || die "$label zip: no payload.bin or partition/super images"
+        local entry name
+        local -A seen=()
+        for entry in "${images[@]}"; do
+            name="${entry##*/}"
+            [ -z "${seen[$name]:-}" ] || die "$label zip: duplicate image filename $name"
+            seen[$name]=1
+        done
+        run unzip -o -j "$zip" "${images[@]}" -d "$ex" >&2 \
+            || die "$label zip: image extraction failed"
+        compgen -G "$ex/*.img" >/dev/null || compgen -G "$ex/*.img.0" >/dev/null \
+            || die "$label zip: no payload.bin or partition/super images"
         printf '%s\n' "$ex"
     fi
 }
@@ -189,32 +203,76 @@ dump_payload() {   # input outdir label parts...
     local inp="$1" outdir="$2" label="$3"; shift 3
     local parts="$*"; parts="${parts// /,}"
     mkdir -p "$outdir"
-    local tool; tool="$(find_dumper)"
+    if [ -d "$inp" ]; then printf '%s\n' "$inp"; return; fi
+    local tool entries; tool="$(find_dumper || true)"
+    case "$inp" in
+        *.zip)
+            entries="$(unzip -Z1 "$inp")" || die "$label zip: cannot list archive"
+            if [ -z "$tool" ] || ! grep -qE '(^|/)payload\.bin$' <<< "$entries"; then
+                inp="$(unzip_find_payload "$inp" "$outdir" "$label")" || return 1
+                [ ! -d "$inp" ] || { printf '%s\n' "$inp"; return; }
+            fi
+            ;;
+    esac
     if [ -n "$tool" ]; then
         log "extracting $parts from $(basename "$inp") with payload-dumper-rust" >&2
-        quiet_run "$tool" "$inp" -o "$outdir" -i "$parts" >&2
+        quiet_run "$tool" "$inp" -o "$outdir" -i "$parts" >&2 || return 1
         printf '%s\n' "$outdir"; return
     fi
-    local payload="$inp"
-    case "$inp" in *.zip) payload="$(unzip_find_payload "$inp" "$outdir" "$label")";; esac
-    [ -d "$payload" ] && { printf '%s\n' "$payload"; return; }  # zip carried raw *.img
     log "extracting $parts with built-in extractor" >&2
-    quiet_run "$PY" "$HERE/lib/payload_extractor.py" -o "$outdir" -p "$parts" "$payload" >&2
+    quiet_run "$PY" "$HERE/lib/payload_extractor.py" -o "$outdir" -p "$parts" "$inp" >&2 || return 1
     printf '%s\n' "$outdir"
 }
 
 get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
     local resolved="$1" outdir="$2" label="$3"; shift 3
-    local p imgdir
+    local p imgdir args=() super
     if [ -d "$resolved" ]; then
         imgdir="$resolved"
+    elif super_is_metadata "$resolved"; then
+        # donated as a bare super image: skip the payload path entirely
+        imgdir="$resolved"
     else
-        imgdir="$(dump_payload "$resolved" "$outdir" "$label" "$@")"
+        imgdir="$(dump_payload "$resolved" "$outdir" "$label" "$@")" \
+            || die "$label: image extraction failed"
     fi
+
+    # a donor may ship one super.img instead of loose partitions -- as the
+    # download itself, or inside its zip/directory. Pull the wanted partitions
+    # out of its LP metadata (raw, sparse or split) and ignore the rest.
+    super="$(super_source "$imgdir")"
+    if [ -n "$super" ]; then
+        imgdir="$outdir/super"
+        mkdir -p "$imgdir"
+        for p in "$@"; do args+=(-p "$p"); done
+        log "$label: extracting $* from $(basename "$super")" >&2
+        quiet_run "$PY" "$HERE/lib/super_extract.py" "$super" \
+            -o "$imgdir" "${args[@]}" >&2 \
+            || die "$label: super image extraction failed"
+    fi
+
     for p in "$@"; do
         [ -f "$imgdir/$p.img" ] || die "$label: $p.img not produced"
-        eval "IMG_$p=\"$imgdir/$p.img\""
+        printf -v "IMG_$p" '%s' "$imgdir/$p.img"
     done
+}
+
+super_source() {   # file-or-dir -> echoes a super image path, else nothing
+    local src="$1" cand
+    if [ -f "$src" ]; then
+        super_is_metadata "$src" && printf '%s\n' "$src"
+        return
+    fi
+    [ -d "$src" ] || return 0
+    while IFS= read -r -d '' cand; do
+        super_is_metadata "$cand" && { printf '%s\n' "$cand"; return; }
+    done < <(find "$src" -type f \( -name super.img -o -name 'super.img.0' \) -print0)
+    return 0
+}
+
+super_is_metadata() {   # path -> 0 when it parses as Android LP (super) metadata
+    [ -f "$1" ] || return 1
+    "$PY" "$HERE/lib/super_extract.py" "$1" --list >/dev/null 2>&1
 }
 
 unpack_erofs() { log "unpacking $(basename "$1")"; quiet_run "$EXTRACT" -i "$1" -x -s -f -o "$2"; }

@@ -20,10 +20,40 @@ HyperOS donor ROM (HyperOS 2 / 3 / 4) with an OnePlus stock ROM:
 |-----------|--------|
 | `vendor`, `odm` | **OnePlus stock ROM** (keeps the hardware stack OnePlus) |
 | `system`, `system_ext`, `product` | **HyperOS donor** |
+| `mi_ext` | **HyperOS donor** (folded into `system` / `product`, not packed separately) |
 | `my_manifest`, `my_product` | **OnePlus stock ROM** (identity source) |
 
 Output: a zip containing `system.img`, `system_ext.img`, `product.img`,
 `vendor.img`, `odm.img`. It runs identically locally and on GitHub Actions.
+
+### Donor super unpacking
+
+`port.sh` accepts a bare raw/sparse `super.img`, local split
+`super.img.0` + numbered siblings, an image directory, or an image-only ZIP
+(including nested `images/` paths). OTA ZIPs with `payload.bin` retain the
+payload extraction path.
+
+- Extracts **`mi_ext`, `system`, `system_ext`, `product`** from the donor using
+  `lib/super_extract.py`; `_a` / `_b` names become the existing unsuffixed
+  image filenames. Donor vendor/odm are not selected by this call.
+- Streams LP extents in bounded chunks, without `lpunpack`, `simg2img`, or a
+  fully expanded temporary super image. Sparse RAW/FILL/DONT_CARE chunks and
+  LP ZERO extents are supported; incomplete inputs fail instead of being padded.
+- Unpacks these images through the existing EROFS flow. `mi_ext/product` and
+  `mi_ext/system` merge into product/system; its build properties merge into
+  both. Final output remains the five images listed above.
+- Regression check: `python3 tests/test_super_extract.py` — **passed** with
+  synthetic raw/sparse/split fixtures, bare/directory/root/nested/split-ZIP
+  routing, payload-path preservation, missing/truncated inputs, duplicate ZIP
+  filenames, and generated OS3/OS4 shell syntax checks (including force-ADB).
+- Native `lpmake` sparse fixtures: all four extracted partitions matched their
+  input bytes, including slot-B images with empty slot-A entries.
+- Real HyperOS 4 donor super: `system` (933,691,392 bytes), `system_ext`
+  (807,530,496 bytes), `product` (4,071,120,896 bytes), and `mi_ext`
+  (168,148,992 bytes) extracted. All four SHA-256 hashes matched native AOSP
+  `lpunpack` outputs; EROFS signatures verified.
+
+No full ROM build or physical-device validation was performed for this change.
 
 ---
 
