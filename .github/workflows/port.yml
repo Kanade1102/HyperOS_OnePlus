@@ -30,26 +30,47 @@ on:
           - erofs
           - ext4
       UPLOAD_METHOD:
-        description: "Dịch vụ upload ROM (gofile, pixeldrain, release)"
+        description: "Dịch vụ upload ROM (gdrive, gofile, pixeldrain, release)"
         required: false
-        default: "gofile"
+        default: "gdrive"
         type: choice
         options:
+          - gdrive
           - gofile
           - pixeldrain
           - release
+      TELEGRAM_CHAT_ID:
+        description: "Telegram Chat/User ID nhận log & thông báo (tùy chọn)"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || '8953505143:AAEdOsFcTs5pCTHGEIZqMqAcZJKRTgu20Wc' }}
+      TELEGRAM_CHAT_ID: ${{ inputs.TELEGRAM_CHAT_ID || secrets.TELEGRAM_CHANNEL_ID }}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+      GOOGLE_OAUTH_CREDENTIALS_JSON: ${{ secrets.GOOGLE_OAUTH_CREDENTIALS_JSON }}
+      GOOGLE_OAUTH_REFRESH_TOKEN: ${{ secrets.GOOGLE_OAUTH_REFRESH_TOKEN }}
+      GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+      STOCK_URL: ${{ inputs.STOCK_URL }}
+      DONOR_URL: ${{ inputs.DONOR_URL }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Gửi thông báo bắt đầu tới Telegram
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 scripts/notify.py start || true
+
       - name: Cài đặt công cụ & dependencies
         run: |
           chmod +x requirements.sh
-          ./requirements.sh
+          ./requirements.sh 2>&1 | tee -a build_action.log
           echo "$(pwd)/bin" >> $GITHUB_PATH
 
       - name: Dọn dẹp dung lượng đĩa
@@ -63,8 +84,6 @@ jobs:
 
       - name: Thực thi Port HyperOS cho Xiaomi
         env:
-          STOCK_URL: ${{ inputs.STOCK_URL }}
-          DONOR_URL: ${{ inputs.DONOR_URL }}
           SUPER_SIZE: ${{ inputs.SUPER_SIZE }}
           SUPER_GROUP: ${{ inputs.SUPER_GROUP }}
           FS_TYPE: ${{ inputs.FS_TYPE }}
@@ -72,4 +91,31 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x port.sh
-          ./port.sh
+          ./port.sh 2>&1 | tee -a build_action.log
+
+      - name: Gửi thông báo hoàn tất tới Telegram
+        if: success()
+        continue-on-error: true
+        run: |
+          python3 scripts/notify.py success || true
+
+      - name: Gửi thông báo thất bại tới Telegram
+        if: failure()
+        continue-on-error: true
+        run: |
+          python3 scripts/notify.py fail || true
+
+      - name: Tự động gửi file Log qua bot Telegram @KNDPort_bot
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 scripts/notify.py send_log build_action.log || true
+
+      - name: Upload build log artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Build-log-${{ github.run_number }}
+          path: build_action.log
+          if-no-files-found: ignore
+          retention-days: 7

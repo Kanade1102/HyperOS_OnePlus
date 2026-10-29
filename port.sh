@@ -390,19 +390,35 @@ cd "${HERE}"
 
 FINAL_ZIP="${OUTDIR}/${ZIP_NAME}"
 log "Đã tạo ROM flashable: ${FINAL_ZIP}"
+mkdir -p "${HERE}/build_info"
+echo "${ZIP_NAME}" > "${HERE}/build_info/output_zip.txt"
 
 # Upload
+DOWNLOAD_URL=""
 case "${UPLOAD_METHOD}" in
+    gdrive)
+        log "Tiến hành upload Google Drive..."
+        if [ -f "${HERE}/scripts/upload_gdrive.py" ]; then
+            python3 -m pip install --disable-pip-version-check --quiet google-api-python-client google-auth || true
+            DOWNLOAD_URL=$(python3 "${HERE}/scripts/upload_gdrive.py" "${FINAL_ZIP}")
+            echo "::notice title=Google Drive URL::${DOWNLOAD_URL}"
+            echo "ROM Link: ${DOWNLOAD_URL}"
+        else
+            warn "Không tìm thấy scripts/upload_gdrive.py!"
+        fi
+        ;;
     gofile)
         SERVER=$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name')
         if [ -n "${SERVER}" ] && [ "${SERVER}" != "null" ]; then
             UPLOAD_RES=$(curl -F "file=@${FINAL_ZIP}" "https://${SERVER}.gofile.io/contents/uploadFile")
-            DOWNLOAD_PAGE=$(echo "${UPLOAD_RES}" | jq -r '.data.downloadPage')
-            echo "::notice title=Download Link::${DOWNLOAD_PAGE}"
-            echo "ROM Link: ${DOWNLOAD_PAGE}"
+            DOWNLOAD_URL=$(echo "${UPLOAD_RES}" | jq -r '.data.downloadPage')
+            echo "::notice title=Download Link::${DOWNLOAD_URL}"
+            echo "ROM Link: ${DOWNLOAD_URL}"
         else
             warn "GoFile bận, chuyển sang PixelDrain..."
-            curl -T "${FINAL_ZIP}" https://pixeldrain.com/api/file/
+            UPLOAD_RES=$(curl -s -T "${FINAL_ZIP}" https://pixeldrain.com/api/file/)
+            FILE_ID=$(echo "${UPLOAD_RES}" | jq -r '.id')
+            DOWNLOAD_URL="https://pixeldrain.com/u/${FILE_ID}"
         fi
         ;;
     pixeldrain)
@@ -415,7 +431,10 @@ case "${UPLOAD_METHOD}" in
     release)
         TAG="port-$(date +'%Y%m%d-%H%M%S')"
         gh release create "${TAG}" "${FINAL_ZIP}" --title "HyperOS Port Xiaomi ${TAG}" --notes "Automated Port Build"
+        DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY:-Kanade1102/HyperOS_OnePlus}/releases/tag/${TAG}"
         ;;
 esac
+
+[ -n "${DOWNLOAD_URL}" ] && echo "${DOWNLOAD_URL}" > "${HERE}/build_info/output_url.txt"
 
 log "Hoàn tất Port HyperOS cho Xiaomi!"
