@@ -48,10 +48,13 @@ install_tools() {
 
     # lpmake
     if ! command -v lpmake >/dev/null 2>&1 && [ ! -f "$bin_dir/lpmake" ]; then
-        echo "== Đang tải lpmake =="
-        curl -sL -o "$bin_dir/lpmake" https://github.com/rokibhasansagar/lpmake_static/releases/download/v1.0/lpmake || true
+        if [ -f "$HERE/bin/Linux/x86_64/lpmake" ]; then
+            cp -f "$HERE/bin/Linux/x86_64/lpmake" "$bin_dir/lpmake"
+        else
+            echo "== Đang tải lpmake =="
+            curl -sL -o "$bin_dir/lpmake" https://raw.githubusercontent.com/Rprop/aosp15_partition_tools/main/linux_glibc_x86_64/lpmake || true
+        fi
     fi
-
     chmod +x "$bin_dir"/* 2>/dev/null || true
     chmod +x "$HERE/bin/Linux/x86_64"/* 2>/dev/null || true
 

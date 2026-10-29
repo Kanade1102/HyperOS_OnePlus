@@ -297,7 +297,10 @@ if [ "${SUPER_SIZE}" -lt "${LP_GROUP_SIZE}" ]; then
 fi
 
 SUPER_IMG="${WORKDIR}/super.img"
-lpmake \
+LPMAKE_BIN="$(command -v lpmake || echo "${HERE}/bin/Linux/x86_64/lpmake")"
+[ -x "${LPMAKE_BIN}" ] || chmod +x "${LPMAKE_BIN}" 2>/dev/null || true
+log "Sử dụng lpmake: ${LPMAKE_BIN}"
+"${LPMAKE_BIN}" \
     --metadata-size 65536 \
     --super-name super \
     --metadata-slots 2 \
@@ -306,7 +309,6 @@ lpmake \
     "${PART_ARGS[@]}" \
     --sparse \
     --output "${SUPER_IMG}"
-
 log "Nén super.img bằng zstandard..."
 zstd --rm -12 "${SUPER_IMG}" -o "${WORKDIR}/super.zst"
 
