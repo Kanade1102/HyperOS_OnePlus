@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cài đặt dependencies cho HyperOS Port for Xiaomi
-set -euo pipefail
+set -eo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 need_sudo() { if [ "$(id -u)" -ne 0 ]; then echo "sudo"; fi; }
@@ -20,14 +20,15 @@ install_packages() {
     echo "== Detected: $id_line =="
     case "$id_line" in
         *arch*|*manjaro*|*cachyos*|*endeavour*)
-            $SUDO pacman -Sy --needed --noconfirm python aria2 curl unzip zip tar erofs-utils zstd p7zip jq
+            $SUDO pacman -Sy --needed --noconfirm python aria2 curl unzip zip tar erofs-utils zstd p7zip jq || true
             ;;
         *debian*|*ubuntu*|*mint*|*pop*)
-            $SUDO apt-get update
-            $SUDO apt-get install -y python3 aria2 curl unzip zip tar p7zip-full erofs-utils zstd liblz4-tool jq e2fsprogs simg2img
+            $SUDO apt-get update || true
+            $SUDO apt-get install -y python3 aria2 curl unzip zip tar p7zip-full erofs-utils zstd liblz4-tool jq e2fsprogs android-sdk-libsparse-utils || \
+            $SUDO apt-get install -y python3 aria2 curl unzip zip tar p7zip-full erofs-utils zstd liblz4-tool jq e2fsprogs || true
             ;;
         *fedora*|*rhel*|*centos*)
-            $SUDO dnf install -y python3 aria2 curl unzip zip tar erofs-utils zstd p7zip jq
+            $SUDO dnf install -y python3 aria2 curl unzip zip tar erofs-utils zstd p7zip jq || true
             ;;
         *)
             echo "Vui lòng cài thủ công: python3 aria2 curl unzip zip tar 7z erofs-utils zstd jq"
@@ -52,6 +53,12 @@ install_tools() {
     fi
 
     chmod +x "$bin_dir"/* 2>/dev/null || true
+    chmod +x "$HERE/bin/Linux/x86_64"/* 2>/dev/null || true
+
+    if [ -n "$SUDO" ]; then
+        $SUDO cp -f "$bin_dir"/* /usr/local/bin/ 2>/dev/null || true
+        $SUDO cp -f "$HERE/bin/Linux/x86_64"/* /usr/local/bin/ 2>/dev/null || true
+    fi
 }
 
 install_packages

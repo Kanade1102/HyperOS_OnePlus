@@ -69,10 +69,10 @@ jobs:
 
       - name: Cài đặt công cụ & dependencies
         run: |
+          set -o pipefail
           chmod +x requirements.sh
           ./requirements.sh 2>&1 | tee -a build_action.log
           echo "$(pwd)/bin" >> $GITHUB_PATH
-
       - name: Dọn dẹp dung lượng đĩa
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/share/dotnet /opt/ghc \
@@ -90,9 +90,9 @@ jobs:
           UPLOAD_METHOD: ${{ inputs.UPLOAD_METHOD }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -o pipefail
           chmod +x port.sh
           ./port.sh 2>&1 | tee -a build_action.log
-
       - name: Gửi thông báo hoàn tất tới Telegram
         if: success()
         continue-on-error: true
@@ -113,6 +113,7 @@ jobs:
 
       - name: Upload build log artifact
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Build-log-${{ github.run_number }}
