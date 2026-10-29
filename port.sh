@@ -153,26 +153,57 @@ log "=== BƯỚC 3: GIẢI NÉN IMAGE RA THƯ MỤC (UNPACK) ==="
 unpack_img() {
     local img="$1"
     local out="$2"
-    [ -f "${img}" ] || return 0
-    mkdir -p "${out}"
-    log "Unpack: $(basename "${img}") -> $(basename "${out}")"
+    local part_name
+    part_name="$(basename "${img}" .img)"
+    local src_label
+    src_label="$(basename "$(dirname "$(dirname "${out}")")")"
 
+    if [ ! -f "${img}" ]; then
+        warn "[-] Bỏ qua unpack ${part_name}: File ${img} không tồn tại!"
+        return 0
+    fi
+
+    mkdir -p "${out}"
+    local img_size
+    img_size=$(stat -c%s "${img}" 2>/dev/null || echo 0)
+    log "[3.UNPACK] Bắt đầu unpack: [${src_label}] ${part_name}.img (${img_size} bytes) -> ${out}"
+
+    local status="failed"
     if command -v extract.erofs >/dev/null 2>&1; then
-        if extract.erofs -i "${img}" -x -s -f -o "${out}" >/dev/null 2>&1; then
-            return 0
+        log "  ↳ Thử unpack bằng extract.erofs..."
+        if extract.erofs -i "${img}" -x -s -f -o "${out}" 2>&1 | sed 's/^/    [extract.erofs] /'; then
+            status="extract.erofs"
         fi
     fi
-    if command -v fsck.erofs >/dev/null 2>&1; then
-        if fsck.erofs --extract="${out}" "${img}" >/dev/null 2>&1; then
-            return 0
+
+    if [ "${status}" = "failed" ] && command -v fsck.erofs >/dev/null 2>&1; then
+        log "  ↳ Thử fallback bằng fsck.erofs..."
+        if fsck.erofs --extract="${out}" "${img}" 2>&1 | sed 's/^/    [fsck.erofs] /'; then
+            status="fsck.erofs"
         fi
     fi
-    7z x -y "${img}" -o"${out}" >/dev/null 2>&1 || true
+
+    if [ "${status}" = "failed" ]; then
+        log "  ↳ Thử fallback bằng 7z (EXT4 / Archive)..."
+        if 7z x -y "${img}" -o"${out}" 2>&1 | grep -E "Extracting|Everything is Ok|Errors:" | sed 's/^/    [7z] /'; then
+            status="7z"
+        fi
+    fi
+
+    local file_count
+    file_count=$(find "${out}" -mindepth 1 2>/dev/null | wc -l)
+    if [ "${file_count}" -gt 0 ]; then
+        log "[✓] Unpack thành công [${src_label}] ${part_name} qua ${status} (tổng cộng ${file_count} mục/tệp)."
+    else
+        error "[✗] Lỗi: Thư mục ${out} rỗng sau khi unpack ${img}!"
+    fi
 }
 
+log "--- [3.1] Unpack Stock Partitions ---"
 unpack_img "${STOCK_EXT}/system_ext.img" "${WORKDIR}/stock/unpacked/system_ext"
 unpack_img "${STOCK_EXT}/product.img" "${WORKDIR}/stock/unpacked/product"
 
+log "--- [3.2] Unpack Donor Partitions ---"
 unpack_img "${WORKDIR}/donor/extracted/system.img" "${WORKDIR}/donor/unpacked/system"
 unpack_img "${WORKDIR}/donor/extracted/system_ext.img" "${WORKDIR}/donor/unpacked/system_ext"
 unpack_img "${WORKDIR}/donor/extracted/product.img" "${WORKDIR}/donor/unpacked/product"
@@ -183,44 +214,81 @@ unpack_img "${WORKDIR}/donor/extracted/product.img" "${WORKDIR}/donor/unpacked/p
 log "=== BƯỚC 4: CHỈNH SỬA & VÁ LỖI (MODIFY & PATCH) ==="
 
 # 4.1 Copy VNDK APEX
+log "--- [4.1] Xử lý đồng bộ VNDK APEX ---"
 STOCK_APEX="${WORKDIR}/stock/unpacked/system_ext/apex"
 DONOR_APEX="${WORKDIR}/donor/unpacked/system_ext/apex"
 if [ -d "${STOCK_APEX}" ]; then
     mkdir -p "${DONOR_APEX}"
+    local vndk_found=false
     for vndk_item in "${STOCK_APEX}"/com.android.vndk.v*; do
         if [ -e "${vndk_item}" ]; then
+            vndk_found=true
+            local vndk_name
             vndk_name=$(basename "${vndk_item}")
-            log "Đồng bộ VNDK APEX: ${vndk_name}"
+            log "  [+] Phát hiện VNDK APEX từ Stock: ${vndk_name}"
+            log "      Xóa VNDK cũ trong Donor: ${DONOR_APEX}/${vndk_name}"
             rm -rf "${DONOR_APEX}/${vndk_name}"
+            log "      Sao chép: ${vndk_item} -> ${DONOR_APEX}/"
             cp -r -a "${vndk_item}" "${DONOR_APEX}/"
+            log "  [✓] Hoàn tất đồng bộ ${vndk_name}"
         fi
     done
+    if [ "${vndk_found}" != "true" ]; then
+        warn "  [!] Không tìm thấy thư mục com.android.vndk.v* trong ${STOCK_APEX}"
+    fi
+else
+    warn "  [!] Không tìm thấy thư mục Stock APEX tại ${STOCK_APEX}"
 fi
 
 # 4.2 Copy Device Features & Display Config
+log "--- [4.2] Đồng bộ Device Features & Display Config ---"
 STOCK_PROD_ETC="${WORKDIR}/stock/unpacked/product/etc"
 DONOR_PROD_ETC="${WORKDIR}/donor/unpacked/product/etc"
 if [ -d "${STOCK_PROD_ETC}/device_features" ]; then
-    log "Đồng bộ device_features từ Stock sang Donor..."
+    log "  [+] Đồng bộ device_features:"
     mkdir -p "${DONOR_PROD_ETC}/device_features"
-    cp -r -f "${STOCK_PROD_ETC}/device_features/"* "${DONOR_PROD_ETC}/device_features/" 2>/dev/null || true
+    for feat in "${STOCK_PROD_ETC}/device_features/"*; do
+        if [ -e "${feat}" ]; then
+            log "      -> Copy feature: $(basename "${feat}")"
+            cp -r -f "${feat}" "${DONOR_PROD_ETC}/device_features/"
+        fi
+    done
+    log "  [✓] Đã sao chép device_features sang ${DONOR_PROD_ETC}/device_features/"
+else
+    warn "  [!] Không tìm thấy ${STOCK_PROD_ETC}/device_features"
 fi
 
 for dcfg in displayconfig display_config; do
     if [ -d "${STOCK_PROD_ETC}/${dcfg}" ]; then
-        log "Đồng bộ ${dcfg} từ Stock sang Donor..."
+        log "  [+] Đồng bộ ${dcfg}:"
         mkdir -p "${DONOR_PROD_ETC}/${dcfg}"
-        cp -r -f "${STOCK_PROD_ETC}/${dcfg}/"* "${DONOR_PROD_ETC}/${dcfg}/" 2>/dev/null || true
+        for cfg in "${STOCK_PROD_ETC}/${dcfg}/"*; do
+            if [ -e "${cfg}" ]; then
+                log "      -> Copy config: $(basename "${cfg}")"
+                cp -r -f "${cfg}" "${DONOR_PROD_ETC}/${dcfg}/"
+            fi
+        done
+        log "  [✓] Đã sao chép ${dcfg} sang ${DONOR_PROD_ETC}/${dcfg}/"
     fi
 done
 
 # 4.3 Cập nhật phân quyền
+log "--- [4.3] Cập nhật phân quyền file hệ thống (Permissions Fix) ---"
 for part in system system_ext product; do
     target_dir="${WORKDIR}/donor/unpacked/${part}"
     if [ -d "${target_dir}" ]; then
+        log "  [+] Cập nhật quyền cho phân vùng ${part}:"
+        log "      - Đặt quyền thư mục (chmod 755)..."
         find "${target_dir}" -type d -exec chmod 755 {} + 2>/dev/null || true
+        log "      - Đặt quyền tệp tin (chmod 644)..."
         find "${target_dir}" -type f -exec chmod 644 {} + 2>/dev/null || true
-        [ -d "${target_dir}/bin" ] && chmod -R 755 "${target_dir}/bin" 2>/dev/null || true
+        if [ -d "${target_dir}/bin" ]; then
+            log "      - Cấp quyền thực thi thư mục bin (chmod 755)..."
+            chmod -R 755 "${target_dir}/bin" 2>/dev/null || true
+        fi
+        log "  [✓] Hoàn tất phân quyền cho ${part}."
+    else
+        warn "  [!] Phân vùng ${part} không tồn tại tại ${target_dir}!"
     fi
 done
 
