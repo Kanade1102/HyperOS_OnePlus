@@ -31,9 +31,9 @@ done
 
 mkdir -p "${WORKDIR}" "${OUTDIR}" "${TOOLS_DIR}" "${HERE}/build_info"
 
-log() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [INFO] $*"; }
-warn() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [WARN] $*"; }
-error() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [ERROR] $*"; exit 1; }
+log() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [INFO] $*" >&2; }
+warn() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [WARN] $*" >&2; }
+error() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [ERROR] $*" >&2; exit 1; }
 
 [ -z "${STOCK_URL}" ] && error "Thiếu đường dẫn ROM Stock (--stock hoặc biến STOCK_URL)"
 [ -z "${DONOR_URL}" ] && error "Thiếu đường dẫn ROM Donor HyperOS (--donor/--hyperos hoặc biến DONOR_URL)"
@@ -45,35 +45,28 @@ log "=== BƯỚC 1: TẢI ROM (STOCK & DONOR) ==="
 
 download_rom() {
     local url="$1"
-    local base_name="$2"
-    local ext="zip"
-
-    if [[ "${url}" =~ \.(tgz|tar\.gz)$ ]]; then
-        ext="tgz"
-    elif [[ "${url}" =~ \.bin$ ]]; then
-        ext="bin"
-    fi
-
-    local dest="${WORKDIR}/${base_name}.${ext}"
+    local dest="$2"
 
     if [ -f "${url}" ] || [ -d "${url}" ]; then
         log "Sử dụng nguồn cục bộ: ${url}"
-        echo "${url}"
+        cp -a "${url}" "${dest}" 2>/dev/null || ln -sf "${url}" "${dest}" 2>/dev/null || true
         return 0
     fi
 
     log "Đang tải: ${url} -> $(basename "${dest}")"
     if command -v aria2c >/dev/null 2>&1; then
-        aria2c -s 16 -x 16 -k 1M --file-allocation=none --check-certificate=false "${url}" -o "$(basename "${dest}")" -d "${WORKDIR}" || \
+        aria2c -s 16 -x 16 -k 1M --file-allocation=none --check-certificate=false "${url}" -o "$(basename "${dest}")" -d "$(dirname "${dest}")" || \
         curl -k -L -C - -o "${dest}" "${url}"
     else
         curl -k -L -C - -o "${dest}" "${url}"
     fi
-    echo "${dest}"
 }
 
-STOCK_FILE=$(download_rom "${STOCK_URL}" "stock_rom")
-DONOR_FILE=$(download_rom "${DONOR_URL}" "donor_rom")
+STOCK_FILE="${WORKDIR}/stock_rom.zip"
+DONOR_FILE="${WORKDIR}/donor_rom.zip"
+
+download_rom "${STOCK_URL}" "${STOCK_FILE}"
+download_rom "${DONOR_URL}" "${DONOR_FILE}"
 
 # ==============================================================================
 # BƯỚC 2: GIẢI NÉN PHÂN VÙNG (EXTRACT IMAGES)
@@ -97,22 +90,24 @@ extract_rom_images() {
 
     local parts
     if [ "${is_stock}" == "true" ]; then
-        parts="system_ext,product,vendor,vendor_dlkm,system_dlkm,mi_ext,boot,vendor_boot,dtbo,vbmeta,vbmeta_system,vbmeta_vendor,cust,modem,xbl,xbl_config,uefisecapp,featenabler,hyp,tz,abl,dsp"
+        parts="system_ext,product,vendor,vendor_dlkm,system_dlkm,mi_ext,odm,boot,vendor_boot,dtbo,vbmeta,vbmeta_system,vbmeta_vendor,cust,modem,xbl,xbl_config,uefisecapp,featenabler,hyp,tz,abl,dsp"
     else
         parts="system,system_ext,product"
     fi
 
-    log "Trích xuất ${file} (${parts})..."
-    local success=false
+    log "Trích xuất $(basename "${file}") (${parts})..."
 
     if command -v payload-dumper-go >/dev/null 2>&1; then
-        if payload-dumper-go -o "${target_dir}" -p "${parts}" "${file}" >/dev/null 2>&1; then
-            log "payload-dumper-go trích xuất thành công!"
-            success=true
-        fi
+        payload-dumper-go -o "${target_dir}" -p "${parts}" "${file}" >&2 || true
     fi
 
-    if [ "${success}" != "true" ]; then
+    # Kiểm tra nếu chưa trích xuất được (ví dụ fastboot rom)
+    local found=false
+    if [ -f "${target_dir}/system.img" ] || [ -f "${target_dir}/vendor.img" ]; then
+        found=true
+    fi
+
+    if [ "${found}" != "true" ]; then
         log "Trích xuất archive dự phòng bằng 7z..."
         local tmp_extract="${WORKDIR}/tmp_$(basename "${target_dir}")"
         mkdir -p "${tmp_extract}"
@@ -122,19 +117,19 @@ extract_rom_images() {
         payload_file=$(find "${tmp_extract}" -name "payload.bin" | head -n 1)
 
         if [ -n "${payload_file}" ] && [ -f "${payload_file}" ]; then
-            payload-dumper-go -o "${target_dir}" -p "${parts}" "${payload_file}"
+            payload-dumper-go -o "${target_dir}" -p "${parts}" "${payload_file}" >&2 || true
         else
-            find "${tmp_extract}" -type f -name "*.img" -exec mv {} "${target_dir}/" \;
+            find "${tmp_extract}" -type f -name "*.img" -exec mv {} "${target_dir}/" \; 2>/dev/null || true
         fi
         rm -rf "${tmp_extract}"
     fi
 }
 
-extract_rom_images "${STOCK_FILE}" "${WORKDIR}/stock/extracted" "true"
 extract_rom_images "${DONOR_FILE}" "${WORKDIR}/donor/extracted" "false"
+rm -f "${DONOR_FILE}" 2>/dev/null || true
 
-# Xóa các file rom tải về để giải phóng dung lượng đĩa
-rm -f "${STOCK_FILE}" "${DONOR_FILE}" 2>/dev/null || true
+extract_rom_images "${STOCK_FILE}" "${WORKDIR}/stock/extracted" "true"
+rm -f "${STOCK_FILE}" 2>/dev/null || true
 
 STOCK_EXT="${WORKDIR}/stock/extracted"
 STOCK_FW="${WORKDIR}/stock/firmware"
@@ -143,6 +138,12 @@ for img in boot vendor_boot dtbo vbmeta vbmeta_system vbmeta_vendor cust modem x
         mv "${STOCK_EXT}/${img}.img" "${STOCK_FW}/"
     fi
 done
+
+# Kiểm tra phân vùng quan trọng
+for part in system system_ext product; do
+    [ -f "${WORKDIR}/donor/extracted/${part}.img" ] || error "Thiếu ${part}.img trong Donor!"
+done
+[ -f "${STOCK_EXT}/vendor.img" ] || error "Thiếu vendor.img trong Stock!"
 
 # ==============================================================================
 # BƯỚC 3: GIẢI NÉN IMAGE RA THƯ MỤC (UNPACK)
@@ -157,7 +158,7 @@ unpack_img() {
     log "Unpack: $(basename "${img}") -> $(basename "${out}")"
 
     if command -v extract.erofs >/dev/null 2>&1; then
-        if extract.erofs -i "${img}" -x -o "${out}" >/dev/null 2>&1; then
+        if extract.erofs -i "${img}" -x -s -f -o "${out}" >/dev/null 2>&1; then
             return 0
         fi
     fi
@@ -234,6 +235,8 @@ repack_partition() {
     local src_dir="${WORKDIR}/donor/unpacked/${part}"
     local out_img="${WORKDIR}/repacked/${part}.img"
 
+    [ -d "${src_dir}" ] || error "Thư mục ${src_dir} không tồn tại để đóng gói ${part}!"
+
     log "Đóng gói ${part}.img..."
     if [ "${FS_TYPE}" == "erofs" ]; then
         mkfs.erofs -zlz4hc,0 -T 1230768000 "--mount-point=/${part}" "${out_img}" "${src_dir}" 2>/dev/null || \
@@ -252,7 +255,7 @@ repack_partition "system"
 repack_partition "system_ext"
 repack_partition "product"
 
-# Xóa các thư mục đã unpack để tiết kiệm dung lượng
+# Dọn dẹp thư mục unpack để tiết kiệm dung lượng
 rm -rf "${WORKDIR}/donor/unpacked" "${WORKDIR}/stock/unpacked" 2>/dev/null || true
 
 # ==============================================================================
@@ -286,6 +289,7 @@ add_partition_to_super "vendor" "${STOCK_EXT}/vendor.img"
 add_partition_to_super "vendor_dlkm" "${STOCK_EXT}/vendor_dlkm.img"
 add_partition_to_super "system_dlkm" "${STOCK_EXT}/system_dlkm.img"
 add_partition_to_super "mi_ext" "${STOCK_EXT}/mi_ext.img"
+add_partition_to_super "odm" "${STOCK_EXT}/odm.img"
 
 if [ "${SUPER_SIZE}" -lt "${LP_GROUP_SIZE}" ]; then
     SUPER_SIZE=$(( LP_GROUP_SIZE + 64 * 1024 * 1024 ))
@@ -306,7 +310,7 @@ lpmake \
 log "Nén super.img bằng zstandard..."
 zstd --rm -12 "${SUPER_IMG}" -o "${WORKDIR}/super.zst"
 
-# Xóa các partition img lẻ sau khi đã vào super
+# Dọn dẹp partition img sau khi đã vào super
 rm -rf "${WORKDIR}/repacked" 2>/dev/null || true
 
 # ==============================================================================
@@ -377,7 +381,7 @@ EOF
 
 ZIP_NAME="HyperOS_Port_Xiaomi_$(date +'%Y%m%d_%H%M%S').zip"
 cd "${PKG_DIR}"
-7z a -tzip -mx=4 "${OUTDIR}/${ZIP_NAME}" ./*
+7z a -tzip -mx=4 "${OUTDIR}/${ZIP_NAME}" ./* >&2
 cd "${HERE}"
 
 FINAL_ZIP="${OUTDIR}/${ZIP_NAME}"
@@ -391,11 +395,15 @@ case "${UPLOAD_METHOD}" in
         log "Tiến hành upload Google Drive..."
         if [ -f "${HERE}/scripts/upload_gdrive.py" ]; then
             python3 -m pip install --disable-pip-version-check --quiet google-api-python-client google-auth || true
-            DOWNLOAD_URL=$(python3 "${HERE}/scripts/upload_gdrive.py" "${FINAL_ZIP}")
+            DOWNLOAD_URL=$(python3 "${HERE}/scripts/upload_gdrive.py" "${FINAL_ZIP}" 2>&1 | tail -n 1) || true
             echo "::notice title=Google Drive URL::${DOWNLOAD_URL}"
             echo "ROM Link: ${DOWNLOAD_URL}"
-        else
-            warn "Không tìm thấy scripts/upload_gdrive.py!"
+        fi
+        if [ -z "${DOWNLOAD_URL}" ] || [[ "${DOWNLOAD_URL}" == *"error"* ]]; then
+            warn "Google Drive upload gặp sự cố, fallback sang PixelDrain..."
+            UPLOAD_RES=$(curl -s -T "${FINAL_ZIP}" https://pixeldrain.com/api/file/ || true)
+            FILE_ID=$(echo "${UPLOAD_RES}" | jq -r '.id // empty')
+            [ -n "${FILE_ID}" ] && DOWNLOAD_URL="https://pixeldrain.com/u/${FILE_ID}"
         fi
         ;;
     gofile)
