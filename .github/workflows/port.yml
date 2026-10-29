@@ -1,330 +1,75 @@
-name: Port HyperOS
-
-# The Telegram bot passes request_id so a build can be traced unambiguously in
-# Actions. Manual runs still receive a readable fallback name.
-run-name: ${{ inputs.request_id || 'HyperOS-auto-detect' }}
+name: HyperOS Port for Xiaomi
 
 on:
   workflow_dispatch:
     inputs:
-      device:
-        description: "Optional profile override; leave blank to detect from stock ROM"
-        required: false
-        default: ""
-        type: string
-      stock_url:
-        description: "OnePlus stock ROM link for that device (full OTA/fastboot zip or payload.bin)"
+      STOCK_URL:
+        description: "URL ROM Stock Xiaomi (Recovery/Fastboot zip/tgz hoặc payload.bin)"
         required: true
         type: string
-      hyperos_url:
-        description: "HyperOS ROM link (HyperOS 2 to 4, full recovery/OTA zip or payload.bin)"
+      DONOR_URL:
+        description: "URL ROM Donor HyperOS (Recovery zip hoặc payload.bin)"
         required: true
         type: string
-      name:
-        description: "Output name for the flashable zip (optional)"
+      SUPER_SIZE:
+        description: "Kích thước phân vùng super (bytes, vd: 9126805504)"
         required: false
-        default: ""
+        default: "9126805504"
         type: string
-      request_id:
-        description: "Telegram build identifier (optional)"
+      SUPER_GROUP:
+        description: "Tên Super Group (mặc định: qti_dynamic_partitions_a)"
         required: false
-        default: ""
+        default: "qti_dynamic_partitions_a"
         type: string
-      builder_name:
-        description: "Telegram display name"
+      FS_TYPE:
+        description: "Định dạng đóng gói phân vùng (erofs hoặc ext4)"
         required: false
-        default: ""
-        type: string
-      builder_id:
-        description: "Telegram user ID"
-        required: false
-        default: ""
-        type: string
-      telegram_message_id:
-        description: "Telegram progress message to edit"
-        required: false
-        default: ""
-        type: string
-      force_adb:
-        description: "Force insecure ADB from early boot for bootloop diagnostics"
-        required: false
-        default: true
-        type: boolean
-      upload_gdrive:
-        description: "Upload completed ROM to Google Drive"
-        required: false
-        default: true
-        type: boolean
-      upload_pixeldrain:
-        description: "Upload the finished zip to pixeldrain (needs PIXELDRAIN_API_KEY)"
-        required: false
-        default: true
-        type: boolean
-      port_flavor:
-        description: "os4 = established HyperOS 4 flow; os3 = HyperOS 3 flow (drops the OnePlus 13 density/panel fixes, reads device name + LCD density from the stock my_manifest/my_product partitions)"
-        required: false
-        default: "os4"
+        default: "erofs"
         type: choice
         options:
-          - "os4"
-          - "os3"
-      keep_work:
-        description: "Upload the full work tree (all partitions + stock my_manifest/my_product) as an artifact for debugging"
+          - erofs
+          - ext4
+      UPLOAD_METHOD:
+        description: "Dịch vụ upload ROM (gofile, pixeldrain, release)"
         required: false
-        default: false
-        type: boolean
+        default: "gofile"
+        type: choice
+        options:
+          - gofile
+          - pixeldrain
+          - release
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
-    env:
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
-      TELEGRAM_BUILD_ID: ${{ inputs.request_id }}
-      TELEGRAM_MSG_ID: ${{ inputs.telegram_message_id }}
-      BUILDER_NAME: ${{ inputs.builder_name }}
-      BUILDER_ID: ${{ inputs.builder_id }}
-      BASE_ROM_URL: ${{ inputs.stock_url }}
-      PORT_ROM_URL: ${{ inputs.hyperos_url }}
-      PORT_FLAVOR: ${{ inputs.port_flavor }}
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Send start notification
-        # always(): the step must run even though it sits before the build; it
-        # only edits the Telegram message the bot already created.
-        if: always()
-        continue-on-error: true
-        run: python3 scripts/notify.py start
-
-      - name: Install requirements
+      - name: Cài đặt công cụ & dependencies
         run: |
-          python3 scripts/notify.py sync || true
-          chmod +x requirements.sh port.sh
-          ./requirements.sh 2>&1 | tee -a build_action.log
+          chmod +x requirements.sh
+          ./requirements.sh
+          echo "$(pwd)/bin" >> $GITHUB_PATH
 
-      - name: Free up disk space
+      - name: Dọn dẹp dung lượng đĩa
         run: |
-          # Dedicated disposable runner: these SDKs are unrelated to ROM builds.
           sudo rm -rf /usr/share/dotnet /usr/local/share/dotnet /opt/ghc \
             /usr/local/lib/android /opt/hostedtoolcache /usr/share/swift \
             /usr/local/.ghcup /opt/az /opt/microsoft /usr/local/share/powershell || true
           sudo docker image prune --all --force || true
-          sudo apt-get clean
+          sudo apt-get clean || true
           df -h
 
-      - name: Auto-probe stock ROM
-        id: stock_probe
+      - name: Thực thi Port HyperOS cho Xiaomi
         env:
-          STOCK_INPUT: ${{ inputs.stock_url }}
+          STOCK_URL: ${{ inputs.STOCK_URL }}
+          DONOR_URL: ${{ inputs.DONOR_URL }}
+          SUPER_SIZE: ${{ inputs.SUPER_SIZE }}
+          SUPER_GROUP: ${{ inputs.SUPER_GROUP }}
+          FS_TYPE: ${{ inputs.FS_TYPE }}
+          UPLOAD_METHOD: ${{ inputs.UPLOAD_METHOD }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 scripts/notify.py download || true
-          chmod +x scripts/actions_probe_stock.sh
-          if ! scripts/actions_probe_stock.sh "$STOCK_INPUT" "$GITHUB_WORKSPACE/.auto_probe" 2>&1 | tee -a build_action.log; then
-            echo "::warning::Automatic stock-ROM probe failed; continuing with normal profile detection."
-            # Failed probe caches must not duplicate the fallback download/extraction.
-            if [ -s "$GITHUB_WORKSPACE/.auto_probe/images/vendor.img" ] && [ -s "$GITHUB_WORKSPACE/.auto_probe/images/odm.img" ] \
-              && [ -s "$GITHUB_WORKSPACE/.auto_probe/images/my_manifest.img" ] && [ -s "$GITHUB_WORKSPACE/.auto_probe/images/my_product.img" ]; then
-              STOCK_INPUT="$GITHUB_WORKSPACE/.auto_probe/images"
-            else
-              rm -rf "$GITHUB_WORKSPACE/.auto_probe/images"
-            fi
-            rm -rf "$GITHUB_WORKSPACE/.auto_probe/download" "$GITHUB_WORKSPACE/.auto_probe/root"
-            echo "stock_path=$STOCK_INPUT" >> "$GITHUB_OUTPUT"
-            echo "probe_conf=" >> "$GITHUB_OUTPUT"
-            echo "probe_json=" >> "$GITHUB_OUTPUT"
-            echo "probe_report=" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Prepare porter for Actions auto-profile/debug
-        env:
-          FORCE_ADB: ${{ inputs.force_adb }}
-          PORT_FLAVOR: ${{ inputs.port_flavor }}
-        run: |
-          set -o pipefail
-          python3 scripts/patch_port_for_actions.py port.sh 2>&1 | tee -a build_action.log
-          echo "Force ADB: $FORCE_ADB"
-          echo "Port flavor: ${PORT_FLAVOR:-os4}"
-          {
-            echo "## Porter prepared"
-            echo "- port flavor: \`${PORT_FLAVOR:-os4}\`"
-            echo "- force adb: \`$FORCE_ADB\`"
-            echo "- payload_dumper: \`$(command -v payload_dumper || echo bin/Linux/x86_64/payload_dumper)\`"
-            echo "- zip: \`$(command -v zip || echo 'missing - python fallback')\`"
-            echo "- aria2c: \`$(command -v aria2c || echo 'missing - curl/wget fallback')\`"
-            echo
-            echo "### Stock identity step (my_manifest/my_product)"
-          } | tee -a build_action.log >> "$GITHUB_STEP_SUMMARY"
-          if grep -q 'ACTIONS_STOCK_MY_IDENTITY_BEGIN' port.sh; then
-            echo "- present: device name + LCD density are read from the stock my_manifest/my_product partitions" | tee -a build_action.log
-          else
-            echo "- absent: flavor '${PORT_FLAVOR:-os4}' does not rewrite identity from stock" | tee -a build_action.log
-          fi
-          echo | tee -a build_action.log
-          echo "- run log mirrored inside the build: \`out/port.log\`" | tee -a build_action.log
-          echo "### Fixes dropped for this flavor" | tee -a build_action.log
-          if grep -qF 'OS3: fixes/vendor.build.prop is the OnePlus 13 LTPO panel block' port.sh; then
-            echo "- fixes/vendor.build.prop (OnePlus 13 LTPO panel) NOT applied" | tee -a build_action.log
-          fi
-          if grep -qF 'OS3: fixes/product.build.prop pins the OnePlus 13 density 600' port.sh; then
-            echo "- fixes/product.build.prop (density 600) NOT applied" | tee -a build_action.log
-          fi
-          grep -c '^' port.sh | sed 's/^/- generated port.sh lines: /' | tee -a build_action.log
-
-      - name: Build port
-        env:
-          AUTO_PROFILE_CONF: ${{ steps.stock_probe.outputs.probe_conf }}
-          STOCK_PROBED_PATH: ${{ steps.stock_probe.outputs.stock_path }}
-        run: |
-          set -o pipefail
-          STOCK_INPUT="$STOCK_PROBED_PATH"
-          [ -n "$STOCK_INPUT" ] || STOCK_INPUT="${{ inputs.stock_url }}"
-          ARGS=(--stock "$STOCK_INPUT" --hyperos "${{ inputs.hyperos_url }}")
-          [ "${{ inputs.keep_work }}" = "true" ] && ARGS+=(--keep-work)
-          if [ -n "${{ inputs.device }}" ]; then
-            [[ "${{ inputs.device }}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid device profile"; exit 1; }
-            [ "${{ inputs.device }}" != "_template" ] || { echo "The template is not buildable"; exit 1; }
-            [ -f "devices/${{ inputs.device }}/device.conf" ] || { echo "Unknown device profile"; exit 1; }
-            ARGS+=(--device "${{ inputs.device }}")
-          fi
-          [ -n "${{ inputs.name }}" ] && ARGS+=(--name "${{ inputs.name }}")
-          ./port.sh "${ARGS[@]}" 2>&1 | tee -a build_action.log
-
-      - name: Add stock probe to summary
-        if: always()
-        env:
-          PROBE_REPORT: ${{ steps.stock_probe.outputs.probe_report }}
-        run: |
-          if [ -n "$PROBE_REPORT" ] && [ -f "$PROBE_REPORT" ]; then
-            {
-              echo "## Stock ROM auto-probe"
-              echo '```text'
-              cat "$PROBE_REPORT"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "## Debug build" >> "$GITHUB_STEP_SUMMARY"
-          echo "Force ADB: ${{ inputs.force_adb }}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload stock probe diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Stock-ROM-probe
-          path: .auto_probe/report/*
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # upload-artifact always produces a ZIP when downloaded. Upload the raw
-      # images instead of the already-zipped ROM so Actions does not create a
-      # ZIP-inside-ZIP. Google Drive/Pixeldrain still receive the normal ROM zip.
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: HyperOS-port
-          path: out/*.img
-          if-no-files-found: error
-          compression-level: 5
-
-      - name: Upload to Google Drive
-        if: ${{ inputs.upload_gdrive }}
-        env:
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          GOOGLE_OAUTH_CREDENTIALS_JSON: ${{ secrets.GOOGLE_OAUTH_CREDENTIALS_JSON }}
-          GOOGLE_OAUTH_REFRESH_TOKEN: ${{ secrets.GOOGLE_OAUTH_REFRESH_TOKEN }}
-          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
-        run: |
-          python3 scripts/notify.py upload || true
-          if [ -z "$GDRIVE_FOLDER_ID" ]; then
-            echo "::warning::GDRIVE_FOLDER_ID is not configured; skipping Google Drive upload."
-            exit 0
-          fi
-          if [ -z "$GOOGLE_SERVICE_ACCOUNT_JSON" ] && [ -z "$GOOGLE_OAUTH_CREDENTIALS_JSON" ]; then
-            echo "::warning::No Google Drive credentials are configured; skipping Google Drive upload."
-            exit 0
-          fi
-          python3 -m pip install --disable-pip-version-check --quiet google-api-python-client google-auth
-          ZIP="$(ls out/*.zip | head -n1)"
-          set +e
-          GDRIVE_URL="$(python3 scripts/upload_gdrive.py "$ZIP")"
-          RC=$?
-          set -e
-          if [ "$RC" -ne 0 ]; then
-            echo "::warning::Google Drive upload failed; the GitHub artifact is still available."
-          else
-            echo "Google Drive upload complete: $GDRIVE_URL"
-            echo "### Google Drive: $GDRIVE_URL" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload to pixeldrain
-        if: ${{ inputs.upload_pixeldrain }}
-        env:
-          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
-        run: |
-          [ -n "$PIXELDRAIN_API_KEY" ] || { echo "::warning::PIXELDRAIN_API_KEY not set; skipping upload."; exit 0; }
-          ZIP="$(ls out/*.zip | head -n1)"; NAME="$(basename "$ZIP")"
-          echo "uploading $NAME ($(du -h "$ZIP" | cut -f1)) to pixeldrain"
-          CODE="$(curl -s -w '%{http_code}' -o pd.json -T "$ZIP" -u ":$PIXELDRAIN_API_KEY" \
-            "https://pixeldrain.com/api/filesystem/me/$NAME?make_parents=true")"
-          echo "HTTP $CODE: $(cat pd.json 2>/dev/null)"
-          case "$CODE" in
-            200|201)
-              SHARE="$(curl -s -X POST -u ":$PIXELDRAIN_API_KEY" \
-                --data-urlencode action=update --data-urlencode shared=true \
-                "https://pixeldrain.com/api/filesystem/me/$NAME")"
-              ID="$(printf '%s' "$SHARE" | sed -n 's/.*"id"[^"]*"\([^"]*\)".*/\1/p')"
-              [ -n "$ID" ] && echo "### Pixeldrain: https://pixeldrain.com/d/$ID" >> "$GITHUB_STEP_SUMMARY" \
-                           || echo "::warning::uploaded but no share id in: $SHARE" ;;
-            403) echo "::warning::pixeldrain forbidden - the API key may lack filesystem access; regenerate it at pixeldrain.com/user/api_keys. Artifact still available." ;;
-            *)   echo "::warning::pixeldrain upload failed (HTTP $CODE). Artifact still available." ;;
-          esac
-
-      - name: Send success notification
-        if: success()
-        continue-on-error: true
-        env:
-          NOTIFY_WORKFLOW_CONCLUSION: success
-        run: python3 scripts/notify.py success
-
-      - name: Upload build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Build-log-${{ inputs.request_id || github.run_id }}
-          path: |
-            build_action.log
-            out/port.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # The whole assembled tree: every partition, the stock my_manifest /
-      # my_product dumps, the donor account files and the resolved profile.
-      # Only produced when keep_work is set - the tree is ~30 GB unpacked.
-      - name: Upload build tree
-        if: ${{ always() && inputs.keep_work }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: Build-tree-${{ inputs.request_id || github.run_id }}
-          path: work/
-          if-no-files-found: ignore
-          compression-level: 0
-          retention-days: 3
-
-      - name: Send failure notification
-        if: failure()
-        continue-on-error: true
-        env:
-          NOTIFY_WORKFLOW_CONCLUSION: failure
-          NOTIFY_ERROR_LOG: build_action.log
-        run: python3 scripts/notify.py fail
-
-      - name: Send cancellation notification
-        if: cancelled()
-        continue-on-error: true
-        env:
-          NOTIFY_WORKFLOW_CONCLUSION: cancelled
-          NOTIFY_ERROR_LOG: build_action.log
-          NOTIFY_ERROR_REASON: Workflow run was cancelled before completion.
-        run: python3 scripts/notify.py cancelled
+          chmod +x port.sh
+          ./port.sh

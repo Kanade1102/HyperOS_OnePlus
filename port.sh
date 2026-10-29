@@ -1,844 +1,421 @@
 #!/usr/bin/env bash
-# HyperOS (2-4) -> OnePlus auto-porter (multi-device; see devices/).
-#   ./port.sh --stock <stock-rom> --hyperos <hyperos-rom> [--device <profile>]
-# Inputs: URL, zip, payload.bin, super.img (raw/sparse/split) or an image directory.
+# ==============================================================================
+# HyperOS Port for Xiaomi (Xiaomi to Xiaomi Auto-Porter)
+# ==============================================================================
+# Quy trình:
+#   1. Tải ROM (Stock Xiaomi + Donor HyperOS)
+#   2. Trích xuất phân vùng (Stock: system_ext, product, vendor, vendor_dlkm,
+#      system_dlkm, mi_ext, firmware; Donor: system, system_ext, product)
+#   3. Unpack phân vùng (Stock: system_ext, product; Donor: system, system_ext, product)
+#   4. Chỉnh sửa & Vá lỗi (VNDK APEX, Device Features, Display Config, quyền)
+#   5. Đóng gói lại phân vùng (system, system_ext, product)
+#   6. Đóng gói Super Image (lpmake)
+#   7. Đóng gói ROM hoàn chỉnh và Upload
+# ==============================================================================
 
-set -euo pipefail
+set -eo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-EROFS_BIN="$HERE/bin/Linux/x86_64"
-MKFS="$EROFS_BIN/mkfs.erofs"
-EXTRACT="$EROFS_BIN/extract.erofs"
-FIXES="$HERE/fixes"
-PY="${PYTHON:-python3}"
-SIG="palaziks"
-# Used only for automatic profiles when the stock ROM provides no compatible
-# MiuiCamera package. It is the same generic package used by existing profiles.
-DEFAULT_CAMERA_GDRIVE_ID="125kqJ-vq_7pM85MRbny6lFazYHMUn0Yh"
 
-PACK_PARTS=(system system_ext product vendor odm)
+# Thư mục làm việc & công cụ
+WORKDIR="${HERE}/workspace"
+OUTDIR="${HERE}/out"
+TOOLS_DIR="${HERE}/bin"
+export PATH="${TOOLS_DIR}:${HERE}/bin/Linux/x86_64:${PATH}"
 
-# Every line carries a wall-clock stamp and, when PORT_LOG is set, is mirrored to
-# that file too - an Actions log is read hours later, an undated wall of text is
-# useless then, and the artifact zip keeps the same record next to the build.
-log() {
-    local line; line="[$(date +%H:%M:%S)] $*"
-    printf '%s\n' "$line"
-    [ -n "${PORT_LOG:-}" ] && printf '%s\n' "$line" >>"$PORT_LOG"
-    return 0
-}
-die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-run() { log "+ $*"; "$@"; }
-notify_stage() {
-    [ -f "$HERE/scripts/notify.py" ] || return 0
-    (cd "$HERE" && "$PY" "$HERE/scripts/notify.py" "$1") || true
-}
-# run a noisy tool quietly: swallow its output, but dump it if it fails
-quiet_run() {
-    local lf; lf="$(mktemp)"
-    if "$@" >"$lf" 2>&1; then
-        rm -f "$lf"
-    else
-        local rc=$?; cat "$lf"; rm -f "$lf"; return $rc
-    fi
-}
+# Biến cấu hình
+STOCK_URL="${STOCK_URL:-}"
+DONOR_URL="${DONOR_URL:-}"
+SUPER_SIZE="${SUPER_SIZE:-9126805504}"
+SUPER_GROUP="${SUPER_GROUP:-qti_dynamic_partitions_a}"
+FS_TYPE="${FS_TYPE:-erofs}"
+UPLOAD_METHOD="${UPLOAD_METHOD:-gofile}"
 
-# args
-DEVICE=""; STOCK=""; HOS4=""; WORK="work"; OUT="out"; RES="$HERE/RES"
-NAME=""; KEEP_WORK=0
+# Đọc đối số dòng lệnh nếu được cung cấp
 while [ $# -gt 0 ]; do
     case "$1" in
-        --device) DEVICE="$2"; shift 2;;
-        --stock) STOCK="$2"; shift 2;;
-        --hos4|--hyperos) HOS4="$2"; shift 2;;
-        --work) WORK="$2"; shift 2;;
-        --out) OUT="$2"; shift 2;;
-        --res) RES="$2"; shift 2;;
-        --name) NAME="$2"; shift 2;;
-        --keep-work) KEEP_WORK=1; shift;;
-        -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
-        *) die "unknown arg: $1";;
+        --stock) STOCK_URL="$2"; shift 2;;
+        --donor|--hyperos) DONOR_URL="$2"; shift 2;;
+        --super-size) SUPER_SIZE="$2"; shift 2;;
+        --super-group) SUPER_GROUP="$2"; shift 2;;
+        --fs-type) FS_TYPE="$2"; shift 2;;
+        --upload) UPLOAD_METHOD="$2"; shift 2;;
+        *) shift;;
     esac
 done
-# --device is optional. If absent, we extract the OnePlus vendor/odm images
-# first and select a matching profile from their read-only build properties.
-if [ -n "$DEVICE" ]; then
-    [ "$DEVICE" != "_template" ] || die "_template is documentation, not a buildable device"
-    case "$DEVICE" in
-        *[!A-Za-z0-9_-]*) die "invalid device profile name: $DEVICE" ;;
-    esac
-    [ -f "$HERE/devices/$DEVICE/device.conf" ] || die "unknown device: $DEVICE (see devices/)"
-fi
-[ -n "$STOCK" ] || die "--stock is required (OnePlus stock ROM)"
-[ -n "$HOS4" ] || die "--hyperos is required (HyperOS 2-4 ROM)"
-[ -x "$MKFS" ] || die "missing $MKFS"
-[ -x "$EXTRACT" ] || die "missing $EXTRACT"
 
-WORK="$(mkdir -p "$WORK" && cd "$WORK" && pwd)"
-OUT="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"
-DL="$WORK/_inputs"; mkdir -p "$DL"
+mkdir -p "${WORKDIR}" "${OUTDIR}" "${TOOLS_DIR}"
 
-# mirror the whole run next to the build, so the artifact zip keeps its own log
-PORT_LOG="${PORT_LOG:-$OUT/port.log}"
-: >"$PORT_LOG"
+log() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [INFO] $*"; }
+warn() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [WARN] $*"; }
+error() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [ERROR] $*"; exit 1; }
 
-# input resolution
-decrypt_oplus_link() { # OPlus Android 16 downloadCheck URL -> signed CDN URL
-    local url="$1" result attempt
-    [[ "$url" == *"downloadCheck"* ]] || { printf '%s\n' "$url"; return 0; }
-    for attempt in 1 2 3 4 5; do
-        if result="$(DECRYPT_URL="$url" "$PY" - <<'PY'
-import os
-import sys
-import urllib.error
-import urllib.request
+[ -z "${STOCK_URL}" ] && error "Thiếu đường dẫn ROM Stock (--stock hoặc biến STOCK_URL)"
+[ -z "${DONOR_URL}" ] && error "Thiếu đường dẫn ROM Donor HyperOS (--donor/--hyperos hoặc biến DONOR_URL)"
 
-url = os.environ.get("DECRYPT_URL", "")
-headers = {
-    "User-Agent": "okhttp/3.12.12",
-    "Accept": "*/*",
-    "Accept-Encoding": "identity",
-    "Connection": "Keep-Alive",
-    "Cache-Control": "no-cache",
-    "userId": "oplus-ota|16002018",
-}
+# ==============================================================================
+# BƯỚC 1: TẢI ROM (DOWNLOAD)
+# ==============================================================================
+log "=== BƯỚC 1: TẢI ROM (STOCK & DONOR) ==="
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, fp, code, msg, headers, new_url):
-        return None
+download_rom() {
+    local url="$1"
+    local dest="$2"
 
-try:
-    request = urllib.request.Request(url, headers=headers)
-    opener = urllib.request.build_opener(NoRedirect)
-    try:
-        opener.open(request, timeout=15)
-    except urllib.error.HTTPError as error:
-        location = error.headers.get("location", "").strip()
-        if error.code in (301, 302, 303, 307, 308) and location.startswith("http"):
-            print(location)
-            sys.exit(0)
-except Exception:
-    pass
-sys.exit(1)
-PY
-)"; then :; else result=""; fi
-        result="$(printf '%s' "$result" | tr -d '\r\n' | xargs)"
-        [ -n "$result" ] && { printf '%s\n' "$result"; return 0; }
-        log "OPlus link decryption attempt $attempt/5 failed; retrying" >&2
-        sleep 2
-    done
-    die "could not decrypt OPlus downloadCheck link"
-}
+    if [ -f "${url}" ] || [ -d "${url}" ]; then
+        log "Sử dụng file/thư mục cục bộ: ${url}"
+        echo "${url}"
+        return 0
+    fi
 
-download() {   # url dstdir label -> echoes path
-    local url="$1" dst="$2" label="$3" out
-    out="$dst/${label}_download"
-    case "${url%%\?*}" in
-        *.zip) out="$out.zip";; *.bin) out="$out.bin";;
-        *.img) out="$out.img";; *) out="$out.zip";;
-    esac
-    local drive_id
-    drive_id="$("$PY" - "$url" <<'PY'
-import re
-import sys
-from urllib.parse import parse_qs, urlparse
-
-url = urlparse(sys.argv[1])
-if url.hostname in ("drive.google.com", "drive.usercontent.google.com"):
-    match = re.search(r"/file/d/([A-Za-z0-9_-]+)", url.path)
-    file_id = match[1] if match else parse_qs(url.query).get("id", [""])[0]
-    if re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
-        print(file_id)
-PY
-)"
-    log "downloading $label ROM" >&2
-    if [ -n "$drive_id" ]; then
-        log "resolving Google Drive file $drive_id through the confirmation downloader" >&2
-        run "$PY" "$HERE/lib/gdrive.py" "$drive_id" "$out" >&2 || return 1
-    elif command -v aria2c >/dev/null; then
-        run aria2c -x16 -s16 -o "$(basename "$out")" -d "$dst" "$url" >&2 || return 1
-    elif command -v curl >/dev/null; then
-        run curl -L --fail -o "$out" "$url" >&2 || return 1
-    elif command -v wget >/dev/null; then
-        run wget -O "$out" "$url" >&2 || return 1
+    log "Đang tải: ${url}"
+    if command -v aria2c >/dev/null 2>&1; then
+        aria2c -s 16 -x 16 -k 1M --file-allocation=none --check-certificate=false "${url}" -o "$(basename "${dest}")" -d "$(dirname "${dest}")" || \
+        curl -k -L -C - -o "${dest}" "${url}"
     else
-        die "no downloader (need aria2c, curl or wget)"
+        curl -k -L -C - -o "${dest}" "${url}"
     fi
-    printf '%s\n' "$out"
+    echo "${dest}"
 }
 
-resolve_input() {   # src dstdir label -> echoes local path (zip/bin/dir, as-is)
-    local src="$1" dst="$2" label="$3"
-    mkdir -p "$dst"
-    case "$src" in
-        http://*|https://*)
-            if [[ "$src" == *"downloadCheck"* ]]; then
-                log "detected OPlus protected OTA link; resolving CDN URL" >&2
-                src="$(decrypt_oplus_link "$src")" || return 1
-            fi
-            download "$src" "$dst" "$label"
-            ;;
-        *) printf '%s\n' "$src";;
-    esac
-}
+STOCK_FILE=$(download_rom "${STOCK_URL}" "${WORKDIR}/stock_rom")
+DONOR_FILE=$(download_rom "${DONOR_URL}" "${WORKDIR}/donor_rom")
 
-find_dumper() {   # echoes payload-dumper-rust binary if available
-    command -v payload_dumper >/dev/null && { echo payload_dumper; return; }
-    [ -x "$EROFS_BIN/payload_dumper" ] && echo "$EROFS_BIN/payload_dumper"
-}
+# ==============================================================================
+# BƯỚC 2: GIẢI NÉN PHÂN VÙNG (EXTRACT IMAGES)
+# ==============================================================================
+log "=== BƯỚC 2: GIẢI NÉN PHÂN VÙNG (EXTRACT IMAGES) ==="
 
-# zip/payload.bin -> *.img (rust reads either directly); echoes dir of <part>.img
-dump_payload() {   # input outdir label parts...
-    local inp="$1" outdir="$2" label="$3"; shift 3
-    local parts="$*"; parts="${parts// /,}"
-    mkdir -p "$outdir"
-    # Stock OTA ZIPs stay compressed: rust extracts only requested components.
-    local tool; tool="$(find_dumper || true)"
-    if [ "$label" = stock ] && [ -n "$tool" ] && [ -f "$inp" ] \
-        && "$PY" -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.exit(not any(n.rsplit("/",1)[-1]=="payload.bin" for n in z.namelist()))' "$inp" 2>/dev/null; then
-        log "extracting stock components $parts directly from OTA ZIP" >&2
-        quiet_run "$tool" "$inp" -o "$outdir" -i "$parts" >&2 || return 1
-        printf '%s\n' "$outdir"; return
-    fi
-    if [ "$label" = stock ]; then
-        inp="$("$PY" "$HERE/lib/rom_extract.py" "$inp" "$outdir" "$@")" || return 1
-    else
-        inp="$("$PY" "$HERE/lib/rom_extract.py" "$inp" "$outdir")" || return 1
-    fi
-    if [ -d "$inp" ]; then
-        local payload super
-        super="$(super_source "$inp")" || return 1
-        if [ -n "$super" ]; then
-            printf '%s\n' "$inp"; return
-        fi
-        payload="$(find "$inp" -type f -name payload.bin -print -quit)"
-        if [ -n "$payload" ]; then
-            log "$label: found payload at $payload" >&2
-            inp="$payload"
-        else
-            printf '%s\n' "$inp"; return
-        fi
-    fi
-    if [ -n "$tool" ]; then
-        log "extracting $parts from $(basename "$inp") with payload-dumper-rust" >&2
-        quiet_run "$tool" "$inp" -o "$outdir" -i "$parts" >&2 || return 1
-        printf '%s\n' "$outdir"; return
-    fi
-    log "extracting $parts with built-in extractor" >&2
-    quiet_run "$PY" "$HERE/lib/payload_extractor.py" -o "$outdir" -p "$parts" "$inp" >&2 || return 1
-    printf '%s\n' "$outdir"
-}
+mkdir -p "${WORKDIR}/stock/extracted" "${WORKDIR}/donor/extracted"
+mkdir -p "${WORKDIR}/stock/firmware"
 
-get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
-    local resolved="$1" outdir="$2" label="$3"; shift 3
-    local p imgdir source args=() super
-    if [ -d "$resolved" ]; then
-        imgdir="$(dump_payload "$resolved" "$outdir" "$label" "$@")" \
-            || die "$label: image extraction failed"
-    elif super_is_metadata "$resolved"; then
-        # donated as a bare super image: skip the payload path entirely
-        imgdir="$resolved"
-    else
-        imgdir="$(dump_payload "$resolved" "$outdir" "$label" "$@")" \
-            || die "$label: image extraction failed"
-    fi
-
-    source="$imgdir"
-
-    # a donor may ship one super.img instead of loose partitions -- as the
-    # download itself, or inside its zip/directory. Pull the wanted partitions
-    # out of its LP metadata (raw, sparse or split) and ignore the rest.
-    super="$(super_source "$imgdir")" || die "$label: super image search failed"
-    if [ -n "$super" ]; then
-        [ "$source" = "$resolved" ] || cleanup_download "$resolved"
-        imgdir="$outdir/super"
-        mkdir -p "$imgdir"
-        for p in "$@"; do args+=(-p "$p"); done
-        log "$label: extracting $* from $(basename "$super")" >&2
-        quiet_run "$PY" "$HERE/lib/super_extract.py" "$super" \
-            -o "$imgdir" "${args[@]}" >&2 \
-            || die "$label: super image extraction failed"
-    fi
-
-    for p in "$@"; do
-        local images=()
-        mapfile -d '' -t images < <(find "$imgdir" -type f -name "$p.img" -print0)
-        [ ${#images[@]} -eq 1 ] || die "$label: expected one $p.img, found ${#images[@]} under $imgdir"
-        printf -v "IMG_$p" '%s' "${images[0]}"
-    done
-    if [ "$label" = hyperos ]; then
-        # Optional donor vendor is only an account-file source for OS2/OS3.
-        local donor_source="$super"
-        IMG_donor_vendor=""
-        if [ -z "$donor_source" ]; then
-            IMG_donor_vendor="$(find "$source" -type f -name vendor.img -print -quit)"
-            donor_source="$(find "$outdir" -type f -name payload.bin -print -quit)"
-            if [ -z "$donor_source" ] && [ -d "$resolved" ]; then
-                donor_source="$(find "$resolved" -type f -name payload.bin -print -quit)"
-            fi
-            [ -n "$donor_source" ] || [ ! -f "$resolved" ] || donor_source="$resolved"
-        fi
-        if [ -z "$IMG_donor_vendor" ] && [ -n "$donor_source" ]; then
-            IMG_donor_vendor="$(
-                get_images "$donor_source" "$outdir/donor_vendor" donor_vendor vendor >&2
-                printf '%s\n' "$IMG_vendor"
-            )" || { IMG_donor_vendor=""; log "donor vendor unavailable; stock account files kept" >&2; }
-        fi
-    fi
-    [ "$source" = "$resolved" ] || cleanup_download "$resolved"
-    if [ -n "$super" ]; then
-        if [ -d "$source" ]; then
-            case "$source" in "$outdir"/rom-*) rm -rf -- "$source" ;; esac
-        else
-            cleanup_download "$source"
-        fi
-    else
-        # An extracted OTA payload is no longer needed once components exist.
-        local payload
-        while IFS= read -r -d '' payload; do cleanup_download "$payload"; done \
-            < <(find "$outdir" -type f -name payload.bin -print0)
-    fi
-}
-
-super_source() {   # file-or-dir -> echoes a super image path, else nothing
-    local src="$1" cand
-    if [ -f "$src" ]; then
-        super_is_metadata "$src" && printf '%s\n' "$src"
-        return
-    fi
-    [ -d "$src" ] || return 0
-    local candidates=()
-    mapfile -d '' -t candidates < <(find "$src" -type f \( -name super.img -o -name 'super.img.0' \) -print0)
-    [ ${#candidates[@]} -le 1 ] || die "multiple super images found under $src; select one ROM folder"
-    for cand in "${candidates[@]}"; do
-        super_is_metadata "$cand" || die "invalid super image: $cand"
-        log "found super at $cand" >&2
-        printf '%s\n' "$cand"
-    done
-    return 0
-}
-
-super_is_metadata() {   # path -> 0 when it parses as Android LP (super) metadata
-    [ -f "$1" ] || return 1
-    "$PY" "$HERE/lib/super_extract.py" "$1" --list >/dev/null 2>&1
-}
-
-cleanup_download() {   # Only delete temporary inputs inside this build's input tree.
-    [ -f "$1" ] && [ ! -L "$1" ] || return 0
-    local path; path="$(realpath -- "$1")" || return 1
-    case "$path" in "$DL"/*) rm -f -- "$path" ;; esac
-    return 0
-}
-
-unpack_erofs() {
-    log "unpacking $(basename "$1")"
-    quiet_run "$EXTRACT" -i "$1" -x -s -f -o "$2" || return 1
-    cleanup_download "$1"
-}
-
-config_value() { # config-file key
-    sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | head -n1 | sed 's/[[:space:]]*$//'
-}
-
-load_device_config() {
-    local line k v
-    while IFS= read -r line; do
-        case "$line" in ""|\#*) continue;; esac
-        case "$line" in *=*) : ;; *) continue;; esac
-        k="${line%%=*}"; v="${line#*=}"
-        k="$(printf '%s' "$k" | tr -d '[:space:]')"
-        v="$(printf '%s' "$v" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-        [ -n "$k" ] && eval "DEV_${k}=\$v"
-    done < "$HERE/devices/$DEVICE/device.conf"
-}
-
-stock_property_values() { # property key; vendor/odm were already unpacked
-    local key="$1" root value
-    for root in "$WORK/odm" "$WORK/vendor"; do
-        [ -d "$root" ] || continue
-        value="$(grep -rhs -m1 "^${key}=" "$root" --include='*.prop' 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\r')"
-        [ -n "$value" ] && printf '%s\n' "$value"
-    done
-}
-
-profile_matches_values() { # config file, candidate values...
-    local config="$1" key list candidate entry
-    shift
-    for key in match_models match_devices model; do
-        list="$(config_value "$config" "$key")"
-        [ -n "$list" ] || continue
-        local entries=()
-        IFS=',' read -r -a entries <<< "$list"
-        for entry in "${entries[@]}"; do
-            entry="$(printf '%s' "$entry" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-            for candidate in "$@"; do
-                [ -n "$candidate" ] && [ "$entry" = "$candidate" ] && return 0
-            done
-        done
-    done
-    return 1
-}
-
-first_stock_property() { # property keys in priority order
-    local key value
-    for key in "$@"; do
-        value="$(stock_property_values "$key" | head -n1)"
-        [ -n "$value" ] && { printf '%s\n' "$value"; return 0; }
-    done
-    return 1
-}
-
-safe_profile_component() {
-    printf '%s' "$1" | tr -cd 'A-Za-z0-9_-' | cut -c1-48
-}
-
-configure_automatic_profile() {
-    # Build a best-effort profile from the actual OnePlus vendor/odm props.
-    # Defaults only keep the pipeline moving; the output is intentionally
-    # labelled Automatic so it is never confused with a tested device profile.
-    local model codename width height size location target density resolution market
-    model="$(first_stock_property ro.product.odm.model ro.product.vendor.model ro.product.model || true)"
-    codename="$(first_stock_property ro.product.odm.device ro.product.vendor.device ro.product.device ro.build.product || true)"
-    DEVICE="Auto-$(safe_profile_component "${codename:-$model}")"
-    [ "$DEVICE" != "Auto-" ] || DEVICE="Auto-OnePlus"
-    density="$(first_stock_property ro.sf.lcd_density persist.vendor.display.lcd_density persist.sys.miui_density || true)"
-    density="${density:-440}"
-    resolution="$(first_stock_property persist.sys.miui_resolution ro.vendor.display.miui_resolution || true)"
-    if [[ "$resolution" =~ ^([0-9]+),([0-9]+),([0-9]+)$ ]]; then
-        width="${BASH_REMATCH[1]}"; height="${BASH_REMATCH[2]}"
-    else
-        # Common OPlus QHD/FHD panel defaults only when the stock omitted a
-        # usable resolution property. They keep image generation possible.
-        width=1080; height=2400; resolution="$width,$height,480"
-    fi
-    location="$(first_stock_property persist.vendor.sys.fp.fod.location.X_Y || true)"
-    size="$(first_stock_property persist.vendor.sys.fp.fod.size.width_height || true)"
-    target="$(first_stock_property persist.vendor.sys.fp.fod.us.target || true)"
-    size="${size:-184,184}"
-    if [ -z "$location" ]; then
-        local fw fh fx fy
-        IFS=',' read -r fw fh <<< "$size"
-        fx=$(( width / 2 - fw / 2 )); fy=$(( height * 70 / 100 ))
-        location="$fx,$fy"
-    fi
-    if [ -z "$target" ]; then
-        local lx ly sw sh
-        IFS=',' read -r lx ly <<< "$location"; IFS=',' read -r sw sh <<< "$size"
-        target="$((lx - 12)),$((ly - 12)),$((lx + sw + 12)),$((ly + sh + 12))"
-    fi
-    market="$(first_stock_property ro.product.odm.marketname ro.vendor.oplus.market.name ro.product.marketname || true)"
-    DEV_name="${market:-${model:-OnePlus Automatic}}"
-    DEV_model="${model:-$DEVICE}"
-    DEV_density="$density"; DEV_miui_resolution="$resolution"
-    DEV_fod_location="$location"; DEV_fod_size="$size"; DEV_fod_target="$target"
-    DEV_marketname="${market:-$DEV_name}"
-    DEV_camera_gdrive_id="$DEFAULT_CAMERA_GDRIVE_ID"
-    AUTO_PROFILE=1
-}
-
-detect_device_profile() {
-    local candidates=() key value config profile
-    for key in ro.product.odm.model ro.product.vendor.model ro.product.model \
-        ro.product.odm.device ro.product.vendor.device ro.product.device ro.build.product; do
-        while IFS= read -r value; do
-            [ -n "$value" ] && candidates+=("$value")
-        done < <(stock_property_values "$key")
-    done
-    [ ${#candidates[@]} -gt 0 ] || return 1
-    for config in "$HERE"/devices/*/device.conf; do
-        [ -f "$config" ] || continue
-        profile="$(basename "$(dirname "$config")")"
-        [ "$profile" != "_template" ] || continue
-        if profile_matches_values "$config" "${candidates[@]}"; then
-            printf '%s\n' "$profile"
-            return 0
-        fi
-    done
-    printf 'stock identifiers: %s\n' "$(IFS=', '; echo "${candidates[*]}")" >&2
-    return 1
-}
-
-donor_os_major() {   # donor evidence only; never infer HyperOS from Android or flavor
-    "$PY" - "$WORK" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-versions = set()
-for relative in ("system/system/build.prop", "system/build.prop",
-                 "product/etc/build.prop", "mi_ext/etc/build.prop"):
-    path = Path(sys.argv[1]) / relative
-    if not path.is_file():
-        continue
-    for line in path.read_text(errors="replace").splitlines():
-        key, separator, value = line.partition("=")
-        if not separator:
-            continue
-        if key == "ro.mi.os.version.code" and value.strip() in ("2", "3", "4"):
-            versions.add(value.strip())
-        elif key.startswith("ro.mi.os.version.") or re.fullmatch(r"ro\.(?:\w+\.)?build\.version\.incremental", key):
-            match = re.search(r"OS([234])(?:\.|$)", value)
-            if match:
-                versions.add(match[1])
-if len(versions) == 1:
-    print(versions.pop())
-else:
-    sys.exit(1)  # Missing or conflicting donor evidence: no setup replacement.
-PY
-}
-
-donor_android_version() {
-    local f value
-    for f in "$WORK/system/system/build.prop" "$WORK/system/build.prop" \
-             "$WORK/product/etc/build.prop" "$WORK/mi_ext/etc/build.prop"; do
-        [ -f "$f" ] || continue
-        value="$(grep -a -m1 -E '^ro\.(system\.)?build\.version\.release=' "$f" \
-                 | cut -d= -f2- | tr -d '\r' || true)"
-        [ -n "$value" ] && { printf '%s\n' "$value"; return 0; }
-    done
-    return 1
-}
-
-# build.prop helpers
-prop_append() {   # file header line...
-    local file="$1" header="$2"; shift 2
-    [ -f "$file" ] || : > "$file"
-    local added=0 l
-    local tmp; tmp="$(mktemp)"; cp "$file" "$tmp"
-    for l in "$@"; do
-        grep -qxF "$l" "$tmp" || { added=1; }
-    done
-    if [ "$added" -eq 1 ]; then
-        { printf '\n%s\n' "$header"; for l in "$@"; do grep -qxF "$l" "$file" || printf '%s\n' "$l"; done; } >> "$file"
-    fi
-    rm -f "$tmp"
-}
-prop_remove_prefix() {   # file prefix
-    local file="$1" pfx="$2"
-    [ -f "$file" ] || return 0
-    grep -v "^[[:space:]]*${pfx}" "$file" > "$file.tmp" || true
-    mv "$file.tmp" "$file"
-}
-tag_incremental() {   # file
+extract_rom_images() {
     local file="$1"
-    [ -f "$file" ] || return 0
-    awk -v sig="$SIG" '
-        /^ro\.mi\.os\.version\.incremental=/ && $0 !~ (" \\| " sig "$") { print $0 " | " sig; next }
-        { print }' "$file" > "$file.tmp"
-    mv "$file.tmp" "$file"
-}
-# append a fixes/ block (comments/blanks stripped) under a header, idempotently
-apply_fix() {   # target header fixfile
-    local target="$1" header="$2" fixfile="$FIXES/$3"
-    [ -f "$fixfile" ] || return 0
-    local lines=()
-    mapfile -t lines < <(grep -v '^[[:space:]]*#' "$fixfile" | grep -v '^[[:space:]]*$' || true)
-    [ ${#lines[@]} -gt 0 ] && prop_append "$target" "$header" "${lines[@]}"
-}
-prop_set() {   # file key value ; replace key=... (append if absent)
-    local file="$1" key="$2" val="$3"
-    [ -f "$file" ] && [ -n "$val" ] || return 0
-    local esc; esc="$(printf '%s' "$key" | sed 's/[.[\*^$/]/\\&/g')"
-    if grep -q "^${esc}=" "$file"; then
-        sed -i "s/^${esc}=.*/${key}=${val}/" "$file"
-    else
-        printf '%s=%s\n' "$key" "$val" >> "$file"
+    local target_dir="$2"
+    local is_stock="$3"
+
+    local tmp_extract="${WORKDIR}/tmp_$(basename "${target_dir}")"
+    mkdir -p "${tmp_extract}"
+
+    if [ -d "${file}" ]; then
+        log "Nguồn là thư mục, copy trực tiếp..."
+        cp -r "${file}/"* "${target_dir}/" 2>/dev/null || true
+        return 0
     fi
-}
 
-log "== resolving inputs =="
-notify_stage download
-STOCK_SRC="$(resolve_input "$STOCK" "$DL" stock)" || die "stock: ROM download failed (see error above)"
+    # Kiểm tra nếu là file nén (zip / tgz / tar)
+    if [[ "${file}" =~ \.(zip|tgz|tar\.gz|tar)$ ]] || 7z t "${file}" >/dev/null 2>&1; then
+        log "Giải nén archive: $(basename "${file}")..."
+        7z x -y "${file}" -o"${tmp_extract}" > /dev/null 2>&1 || true
 
-log "run: $(basename "$0")  flavor=${PORT_FLAVOR:-base}  date=$(date -Is)"
-log "stock=$STOCK_SRC"
-log "work=$WORK  out=$OUT"
+        local payload_file
+        payload_file=$(find "${tmp_extract}" -name "payload.bin" | head -n 1)
 
-log "== extracting stock components (no system/system_ext/product) =="
-notify_stage unpack
-get_images "$STOCK_SRC" "$DL/stock_img" stock vendor odm my_manifest my_product
-cleanup_download "$STOCK_SRC"
-
-log "== unpacking stock identity =="
-unpack_erofs "$IMG_vendor" "$WORK"
-unpack_erofs "$IMG_odm" "$WORK"
-if [ -z "$DEVICE" ]; then
-    log "== detecting OnePlus device profile =="
-    DEVICE="$(detect_device_profile 2>/dev/null || true)"
-    if [ -n "$DEVICE" ]; then
-        load_device_config
-        log "== target profile: ${DEV_name:-$DEVICE} ($DEVICE) =="
-    else
-        log "== no verified profile matched; generating an automatic profile =="
-        configure_automatic_profile
-        log "== target profile: ${DEV_name:-$DEVICE} ($DEVICE; automatic) =="
-    fi
-else
-    load_device_config
-    log "== target profile: ${DEV_name:-$DEVICE} ($DEVICE; manual override) =="
-fi
-[ -n "$NAME" ] || NAME="HyperOS-$DEVICE-port"
-mkdir -p "$HERE/build_info"
-printf '%s\n' "${DEV_name:-$DEVICE}" > "$HERE/build_info/device_name.txt"
-printf '%s\n' "${DEV_model:-$DEVICE}" > "$HERE/build_info/device_model.txt"
-printf '%s\n' "$DEVICE" > "$HERE/build_info/device_code.txt"
-printf '%s\n' "HyperOS 4 / OnePlus base" > "$HERE/build_info/rom_version.txt"
-
-log "== resolving donor after stock cleanup =="
-notify_stage download
-HOS4_SRC="$(resolve_input "$HOS4" "$DL" hyperos)" || die "hyperos: ROM download failed (see error above)"
-log "hyperos=$HOS4_SRC"
-notify_stage unpack
-get_images "$HOS4_SRC" "$DL/hyperos_img" hyperos system system_ext product mi_ext
-# Optional donor vendor was retained for OS2/OS3 accounts without replacing stock vendor.
-HOS4_SRC="$(dirname "$IMG_system")"
-
-log "== unpacking remaining images =="
-unpack_erofs "$IMG_system" "$WORK"
-unpack_erofs "$IMG_system_ext" "$WORK"
-unpack_erofs "$IMG_product" "$WORK"
-unpack_erofs "$IMG_mi_ext" "$WORK"
-MIEXT="$WORK/mi_ext"
-DONOR_OS_MAJOR="$(donor_os_major || true)"
-DONOR_ANDROID="$(donor_android_version || true)"
-log "detected donor: HyperOS ${DONOR_OS_MAJOR:-unknown}, Android ${DONOR_ANDROID:-unknown}"
-notify_stage build
-
-# 12-step assembly
-PRODUCT="$WORK/product"; SYS="$WORK/system/system"
-SYSEXT="$WORK/system_ext"; VENDOR="$WORK/vendor"; ODM="$WORK/odm"
-PROD_BP="$PRODUCT/etc/build.prop"
-
-log "[1] folding mi_ext into product + system"
-[ -d "$MIEXT/product" ] && cp -a "$MIEXT/product/." "$PRODUCT/" && rm -rf "$MIEXT/product"
-[ -d "$MIEXT/system" ] && cp -a "$MIEXT/system/." "$SYS/" && rm -rf "$MIEXT/system"
-
-log "[2] merging mi_ext/etc/build.prop into product + system/system build.prop"
-if [ -f "$MIEXT/etc/build.prop" ]; then
-    # drop the huge ab_ota_partitions line once, so it reaches neither target
-    prop_remove_prefix "$MIEXT/etc/build.prop" "ro.vendor.build.ab_ota_partitions="
-    printf '\n' >> "$PROD_BP"; cat "$MIEXT/etc/build.prop" >> "$PROD_BP"
-    printf '\n' >> "$SYS/build.prop"; cat "$MIEXT/etc/build.prop" >> "$SYS/build.prop"
-fi
-
-log "[3] system/system/build.prop: home + dexopt"
-apply_fix "$SYS/build.prop" "# $SIG" system.build.prop
-
-log "[4] tagging ro.mi.os.version.incremental with | $SIG"
-tag_incremental "$PROD_BP"
-
-log "[5] moving product/pangu/system -> system/system"
-if [ -d "$PRODUCT/pangu/system" ]; then
-    cp -a "$PRODUCT/pangu/system/." "$SYS/" && rm -rf "$PRODUCT/pangu/system"
-fi
-
-# step 6 vendor props live in fixes/vendor.build.prop, applied in [FIX] below
-log "[6] OP13 vendor props applied from fixes/vendor.build.prop (in [FIX])"
-
-log "[7] odm/build.prop: Xiaomi attestation block"
-apply_fix "$ODM/build.prop" "# $SIG" odm.build.prop
-
-log "[8] odm/build.prop: removing import lines"
-prop_remove_prefix "$ODM/build.prop" "import"
-
-log "[9] removing ro.vendor.oplus.sensor.high_pwm_rgb"
-prop_remove_prefix "$VENDOR/build.prop" "ro.vendor.oplus.sensor.high_pwm_rgb"
-prop_remove_prefix "$ODM/build.prop" "ro.vendor.oplus.sensor.high_pwm_rgb"
-
-log "[10] product/etc/build.prop: density 600 + status bar tint"
-apply_fix "$PROD_BP" "# $SIG" product.build.prop
-
-log "[11] removing system_ext/priv-app/qcrilmsgtunnel"
-rm -rf "$SYSEXT/priv-app/qcrilmsgtunnel"
-
-log "[12] removing product/priv-app/MiuiCamera (replaced from RES)"
-rm -rf "$PRODUCT/priv-app/MiuiCamera"
-
-# fetch MiuiCamera into RES if missing (too big for git)
-CAM="$RES/product/priv-app/MiuiCamera/MiuiCamera.apk"
-if [ ! -f "$CAM" ]; then
-    log "[RES] MiuiCamera not present; downloading from Google Drive"
-    mkdir -p "$RES/product/priv-app"
-    run "$PY" "$HERE/lib/gdrive.py" "${DEV_camera_gdrive_id:-$DEFAULT_CAMERA_GDRIVE_ID}" "$RES/_MiuiCamera.zip"
-    run unzip -o -q "$RES/_MiuiCamera.zip" -d "$RES/product/priv-app/"
-    rm -f "$RES/_MiuiCamera.zip"
-    [ -f "$CAM" ] || die "camera zip did not contain MiuiCamera/MiuiCamera.apk"
-fi
-
-# RES overlay
-log "[RES] overlaying RES files"
-if [ -d "$RES" ]; then
-    for part in "$RES"/*/; do
-        [ -d "$part" ] || continue
-        pname="$(basename "$part")"
-        mkdir -p "$WORK/$pname"
-        if [ "$pname" = system_ext ] && [ "$DONOR_OS_MAJOR" != 3 ]; then
-            log "[SETUP] keeping donor Provision for HyperOS ${DONOR_OS_MAJOR:-unknown} / Android ${DONOR_ANDROID:-unknown}"
-            tar -C "$part" --exclude='./priv-app/Provision' -cf - . \
-                | tar -C "$WORK/$pname" -xf -
+        if [ -n "${payload_file}" ] && [ -f "${payload_file}" ]; then
+            log "Tìm thấy payload.bin trong archive..."
+            if [ "${is_stock}" == "true" ]; then
+                payload-dumper-go -o "${target_dir}" \
+                    -p "system_ext,product,vendor,vendor_dlkm,system_dlkm,mi_ext,boot,vendor_boot,dtbo,vbmeta,vbmeta_system,vbmeta_vendor,cust,modem,xbl,xbl_config,uefisecapp,featenabler,hyp,tz,abl,dsp" \
+                    "${payload_file}"
+            else
+                payload-dumper-go -o "${target_dir}" \
+                    -p "system,system_ext,product" \
+                    "${payload_file}"
+            fi
         else
-            cp -a "$part". "$WORK/$pname/"
+            # Fastboot ROM chứa các file .img trong thư mục images/
+            log "Không có payload.bin, trích xuất trực tiếp các file .img..."
+            find "${tmp_extract}" -type f -name "*.img" -exec mv {} "${target_dir}/" \;
+        fi
+        rm -rf "${tmp_extract}"
+    else
+        # File tải về trực tiếp là payload.bin
+        log "Xử lý trực tiếp file payload.bin..."
+        if [ "${is_stock}" == "true" ]; then
+            payload-dumper-go -o "${target_dir}" \
+                -p "system_ext,product,vendor,vendor_dlkm,system_dlkm,mi_ext,boot,vendor_boot,dtbo,vbmeta,vbmeta_system,vbmeta_vendor,cust,modem,xbl,xbl_config,uefisecapp,featenabler,hyp,tz,abl,dsp" \
+                "${file}"
+        else
+            payload-dumper-go -o "${target_dir}" \
+                -p "system,system_ext,product" \
+                "${file}"
+        fi
+    fi
+}
+
+extract_rom_images "${STOCK_FILE}" "${WORKDIR}/stock/extracted" "true"
+extract_rom_images "${DONOR_FILE}" "${WORKDIR}/donor/extracted" "false"
+
+# Gom toàn bộ firmware images từ Stock
+STOCK_EXT="${WORKDIR}/stock/extracted"
+STOCK_FW="${WORKDIR}/stock/firmware"
+for img in boot vendor_boot dtbo vbmeta vbmeta_system vbmeta_vendor cust modem xbl xbl_config uefisecapp featenabler hyp tz abl dsp; do
+    if [ -f "${STOCK_EXT}/${img}.img" ]; then
+        mv "${STOCK_EXT}/${img}.img" "${STOCK_FW}/"
+    fi
+done
+
+# ==============================================================================
+# BƯỚC 3: GIẢI NÉN IMAGE RA THƯ MỤC (UNPACK)
+# ==============================================================================
+log "=== BƯỚC 3: GIẢI NÉN IMAGE RA THƯ MỤC (UNPACK) ==="
+
+unpack_img() {
+    local img="$1"
+    local out="$2"
+    [ -f "${img}" ] || return 0
+    mkdir -p "${out}"
+    log "Unpack $(basename "${img}") -> $(basename "${out}")"
+
+    # Ưu tiên fsck.erofs
+    if fsck.erofs --extract="${out}" "${img}" > /dev/null 2>&1; then
+        return 0
+    fi
+    # Nếu là ext4 dùng 7z hoặc 7za
+    7z x -y "${img}" -o"${out}" > /dev/null 2>&1 || true
+}
+
+# Stock: unpack system_ext và product
+unpack_img "${STOCK_EXT}/system_ext.img" "${WORKDIR}/stock/unpacked/system_ext"
+unpack_img "${STOCK_EXT}/product.img" "${WORKDIR}/stock/unpacked/product"
+
+# Donor: unpack system, system_ext và product
+unpack_img "${WORKDIR}/donor/extracted/system.img" "${WORKDIR}/donor/unpacked/system"
+unpack_img "${WORKDIR}/donor/extracted/system_ext.img" "${WORKDIR}/donor/unpacked/system_ext"
+unpack_img "${WORKDIR}/donor/extracted/product.img" "${WORKDIR}/donor/unpacked/product"
+
+# ==============================================================================
+# BƯỚC 4: CHỈNH SỬA & VÁ LỖI (MODIFY & PATCH)
+# ==============================================================================
+log "=== BƯỚC 4: CHỈNH SỬA & VÁ LỖI (MODIFY & PATCH) ==="
+
+# 4.1 Copy VNDK APEX từ Stock sang Donor
+STOCK_APEX="${WORKDIR}/stock/unpacked/system_ext/apex"
+DONOR_APEX="${WORKDIR}/donor/unpacked/system_ext/apex"
+
+if [ -d "${STOCK_APEX}" ]; then
+    mkdir -p "${DONOR_APEX}"
+    for vndk_item in "${STOCK_APEX}"/com.android.vndk.v*; do
+        if [ -e "${vndk_item}" ]; then
+            vndk_name=$(basename "${vndk_item}")
+            log "Đồng bộ VNDK APEX từ Stock: ${vndk_name}"
+            rm -rf "${DONOR_APEX}/${vndk_name}"
+            cp -r -a "${vndk_item}" "${DONOR_APEX}/"
         fi
     done
 fi
 
-# HyperOS 4 setup fix: apply after overlays so the donor's oat stays removed.
-if [ "$DONOR_OS_MAJOR" = 4 ]; then
-    log "[SETUP] replacing HyperOS 4 MIUIFindDeviceCN"
-    # ponytail: pinned APK from Drive folder 1q-KLP7JYF5kAxNzBfLjoPtr34GXtdJqo;
-    # update this file ID if the shared folder's replacement changes.
-    FINDDEVICE_TMP="$(mktemp -d "$DL/finddevice.XXXXXX")"
-    FINDDEVICE_APK="$FINDDEVICE_TMP/MIUIFindDeviceCN.apk"
-    if ! run "$PY" "$HERE/lib/gdrive.py" "1mr5vCaqtqUHpM4Peu4wTMMdj8XZCuTGQ" "$FINDDEVICE_APK"; then
-        rm -rf "$FINDDEVICE_TMP"
-        die "HyperOS 4 MIUIFindDeviceCN download failed; donor app unchanged"
+# 4.2 Copy Device Features & Display Config từ Stock sang Donor
+STOCK_PROD_ETC="${WORKDIR}/stock/unpacked/product/etc"
+DONOR_PROD_ETC="${WORKDIR}/donor/unpacked/product/etc"
+
+if [ -d "${STOCK_PROD_ETC}/device_features" ]; then
+    log "Copy device_features từ Stock sang Donor..."
+    mkdir -p "${DONOR_PROD_ETC}/device_features"
+    cp -r -f "${STOCK_PROD_ETC}/device_features/"* "${DONOR_PROD_ETC}/device_features/" 2>/dev/null || true
+fi
+
+for dcfg in displayconfig display_config; do
+    if [ -d "${STOCK_PROD_ETC}/${dcfg}" ]; then
+        log "Copy ${dcfg} từ Stock sang Donor..."
+        mkdir -p "${DONOR_PROD_ETC}/${dcfg}"
+        cp -r -f "${STOCK_PROD_ETC}/${dcfg}/"* "${DONOR_PROD_ETC}/${dcfg}/" 2>/dev/null || true
     fi
-    if ! "$PY" - "$FINDDEVICE_APK" <<'PY'
-import sys
-import zipfile
-
-try:
-    with zipfile.ZipFile(sys.argv[1]) as apk:
-        if "AndroidManifest.xml" not in apk.namelist() or apk.testzip() is not None:
-            raise ValueError("missing manifest or corrupt APK")
-except (OSError, ValueError, zipfile.BadZipFile) as error:
-    sys.exit(f"invalid MIUIFindDeviceCN APK: {error}")
-PY
-    then
-        rm -rf "$FINDDEVICE_TMP"
-        die "HyperOS 4 MIUIFindDeviceCN APK validation failed; donor app unchanged"
-    fi
-    FINDDEVICE_DIR="$PRODUCT/priv-app/MIUIFindDeviceCN"
-    [ ! -L "$FINDDEVICE_DIR" ] || die "MIUIFindDeviceCN directory must not be a symlink"
-    mkdir -p "$FINDDEVICE_DIR"
-    chmod 0644 "$FINDDEVICE_APK"
-    mv -fT "$FINDDEVICE_APK" "$FINDDEVICE_DIR/MIUIFindDeviceCN.apk"
-    find "$FINDDEVICE_DIR" -maxdepth 1 -name '*.apk' ! -name MIUIFindDeviceCN.apk -delete
-    rm -rf "$FINDDEVICE_DIR/oat" "$FINDDEVICE_TMP"
-    chmod 0755 "$FINDDEVICE_DIR"
-    run "$PY" "$HERE/lib/erofs_config.py" set "$WORK" product \
-        priv-app/MIUIFindDeviceCN system_file 0755
-    run "$PY" "$HERE/lib/erofs_config.py" set "$WORK" product \
-        priv-app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk system_file 0644
-else
-    log "[SETUP] skipping FindDevice replacement: donor HyperOS ${DONOR_OS_MAJOR:-unknown} / Android ${DONOR_ANDROID:-unknown}"
-fi
-
-# vendor line-based fixes
-log "[FIX] vendor build.prop + property_contexts fixes"
-apply_fix "$VENDOR/build.prop" "# OP13 vendor props + FOD ($SIG)" vendor.build.prop
-
-PC="$VENDOR/etc/selinux/vendor_property_contexts"
-# Optical and ultrasonic FOD need different property labels, and the stock
-# vendor/odm of THIS phone is the only valid evidence (the donor HyperOS system
-# belongs to another device).  lib/fp_profile.py reads the device's own
-# fingerprint permission XML / fps HAL name and prints one word.
-FP_EV="$HERE/build_info/fingerprint_evidence.txt"
-# called directly, not via run(): run() echoes the command into stdout and would
-# corrupt the captured one-word answer (that bug made every device fall through
-# to "unknown").
-FP_CLASSIFY="$("$PY" "$HERE/lib/fp_profile.py" --evidence "$FP_EV" "$VENDOR" "$ODM" 2>/dev/null || true)"
-case "$FP_CLASSIFY" in
-    ultrasonic) CTX_FIX=vendor.property_contexts_ultrasonic; CTX_WHY="detected ultrasonic";;
-    optical)    CTX_FIX=vendor_property_context_optical;     CTX_WHY="detected optical";;
-    *)          CTX_FIX=""; CTX_WHY="unknown sensor class";;
-esac
-if [ -n "${DEV_property_contexts:-}" ]; then
-    # explicit profile pin wins: that device was validated by hand
-    CTX_FIX="$DEV_property_contexts"; CTX_WHY="profile ${DEVICE}"
-fi
-log "    fingerprint: ${FP_CLASSIFY:-unknown} -> ${CTX_FIX:-no technology-specific fix} ($CTX_WHY)"
-[ -s "$FP_EV" ] && log "      evidence: $(head -n1 "$FP_EV")"
-if [ -n "$CTX_FIX" ] && [ -f "$PC" ] && [ -f "$FIXES/$CTX_FIX" ]; then
-    apply_fix "$PC" "# FOD / status-bar / face prop contexts ($SIG)" "$CTX_FIX"
-    run "$PY" "$HERE/lib/ctxcheck.py" "$WORK" vendor
-elif [ ! -f "$PC" ]; then
-    log "    WARNING: vendor_property_contexts missing; FOD props unreadable"
-else
-    log "    property contexts left as shipped (no optical/ultrasonic pick)"
-fi
-
-# device folder: displayconfig + device_features overlay, then scalar overrides
-DDIR="$HERE/devices/$DEVICE"
-[ "${AUTO_PROFILE:-0}" -eq 1 ] && DDIR=""
-log "[DEVICE] ${DEV_name:-$DEVICE} ($DEVICE)"
-if [ -d "$DDIR/displayconfig" ]; then
-    mkdir -p "$WORK/product/etc/displayconfig"
-    cp -a "$DDIR/displayconfig/." "$WORK/product/etc/displayconfig/"
-elif [ "${AUTO_PROFILE:-0}" -eq 1 ] && [ -d "$VENDOR/etc/displayconfig" ]; then
-    # Prefer the stock panel definition over a generic one when it is present.
-    mkdir -p "$WORK/product/etc/displayconfig"
-    cp -a "$VENDOR/etc/displayconfig/." "$WORK/product/etc/displayconfig/"
-fi
-DEVNAME="$(grep -m1 -E '^ro\.product\.(vendor\.)?device=' "$VENDOR/build.prop" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]')"
-if [ -f "$DDIR/device_features.xml" ] && [ -n "$DEVNAME" ]; then
-    mkdir -p "$WORK/product/etc/device_features"
-    cp "$DDIR/device_features.xml" "$WORK/product/etc/device_features/$DEVNAME.xml"
-    log "    device_features -> $DEVNAME.xml"
-elif [ "${AUTO_PROFILE:-0}" -eq 1 ] && [ -n "$DEVNAME" ] && [ ! -f "$WORK/product/etc/device_features/$DEVNAME.xml" ]; then
-    # HyperOS feature files are donor-side resources. Reuse one from the
-    # selected donor and rename it for the OnePlus codename rather than aborting
-    # an otherwise complete automatic build.
-    FEATURE_TEMPLATE="$(find "$WORK/product/etc/device_features" -maxdepth 1 -type f -name '*.xml' 2>/dev/null | head -n1 || true)"
-    if [ -n "$FEATURE_TEMPLATE" ]; then
-        cp "$FEATURE_TEMPLATE" "$WORK/product/etc/device_features/$DEVNAME.xml"
-        log "    device_features donor fallback -> $DEVNAME.xml"
-    fi
-fi
-prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.location.X_Y" "${DEV_fod_location:-}"
-prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.size.width_height" "${DEV_fod_size:-}"
-prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.us.target" "${DEV_fod_target:-}"
-prop_set "$VENDOR/build.prop" "persist.sys.miui_resolution" "${DEV_miui_resolution:-}"
-prop_set "$PROD_BP" "persist.miui.density_v2" "${DEV_density:-}"
-prop_set "$PROD_BP" "ro.sf.lcd_density" "${DEV_density:-}"
-prop_set "$ODM/build.prop" "ro.product.odm.marketname" "${DEV_marketname:-}"
-
-# SELinux config synthesis (delegated to Python helper)
-log "== syncing SELinux config =="
-for part in "${PACK_PARTS[@]}"; do
-    run "$PY" "$HERE/lib/erofs_config.py" sync "$WORK" "$part"
-done
-# pin vendor permission xmls to vendor_configs_file (the FOD label fix)
-if [ -d "$VENDOR/etc/permissions" ]; then
-    for f in "$VENDOR/etc/permissions"/*.xml; do
-        [ -e "$f" ] || continue
-        run "$PY" "$HERE/lib/erofs_config.py" set "$WORK" vendor \
-            "etc/permissions/$(basename "$f")" vendor_configs_file 0644
-    done
-fi
-
-# pack
-log "== packing images =="
-notify_stage pack
-TS="$(date +%s)"
-IMGS=()
-for part in "${PACK_PARTS[@]}"; do
-    img="$OUT/$part.img"
-    log "packing $part.img"
-    quiet_run "$MKFS" -zlz4hc,0 -T "$TS" \
-        "--mount-point=/$part" \
-        "--product-out=$WORK" \
-        "--fs-config-file=$WORK/config/${part}_fs_config" \
-        "--file-contexts=$WORK/config/${part}_file_contexts" \
-        "$img" "$WORK/$part"
-    log "  -> $(du -h "$img" | cut -f1)"
-    IMGS+=("$img")
 done
 
-# medium-compression zip
-ZIP="$OUT/$NAME.zip"
-log "packing zip (compression level 5): $ZIP"
-rm -f "$ZIP"
-( cd "$OUT" && "$PY" - "$ZIP" "${IMGS[@]##*/}" <<'PY'
-import os
-import sys
-import zipfile
+# 4.3 Cập nhật phân quyền file hệ thống
+for part in system system_ext product; do
+    target_dir="${WORKDIR}/donor/unpacked/${part}"
+    if [ -d "${target_dir}" ]; then
+        find "${target_dir}" -type d -exec chmod 755 {} + 2>/dev/null || true
+        find "${target_dir}" -type f -exec chmod 644 {} + 2>/dev/null || true
+        if [ -d "${target_dir}/bin" ]; then
+            chmod -R 755 "${target_dir}/bin" 2>/dev/null || true
+        fi
+    fi
+done
 
-with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED, compresslevel=5) as archive:
-    for image in sys.argv[2:]:
-        archive.write(image, os.path.basename(image))
-PY
+# ==============================================================================
+# BƯỚC 5: ĐÓNG GÓI LẠI PHÂN VÙNG (REPACK PARTITIONS)
+# ==============================================================================
+log "=== BƯỚC 5: ĐÓNG GÓI LẠI PHÂN VÙNG (${FS_TYPE}) ==="
+mkdir -p "${WORKDIR}/repacked"
+
+repack_partition() {
+    local part="$1"
+    local src_dir="${WORKDIR}/donor/unpacked/${part}"
+    local out_img="${WORKDIR}/repacked/${part}.img"
+
+    log "Đóng gói ${part}.img..."
+    if [ "${FS_TYPE}" == "erofs" ]; then
+        mkfs.erofs -zlz4hc,9 -T 1230768000 --mount-point "/${part}" "${out_img}" "${src_dir}"
+    else
+        local dir_size
+        dir_size=$(du -sb "${src_dir}" | cut -f1)
+        local img_size=$(( dir_size + 64 * 1024 * 1024 ))
+        truncate -s "${img_size}" "${out_img}"
+        mke2fs -O ^has_journal -m 0 -F -t ext4 "${out_img}" > /dev/null 2>&1
+        e2cp -a "${src_dir}/." "${out_img}:/" > /dev/null 2>&1 || true
+    fi
+}
+
+repack_partition "system"
+repack_partition "system_ext"
+repack_partition "product"
+
+# ==============================================================================
+# BƯỚC 6: ĐÓNG GÓI SUPER IMAGE (REPACK SUPER)
+# ==============================================================================
+log "=== BƯỚC 6: ĐÓNG GÓI SUPER IMAGE (LPMAKE) ==="
+
+PART_ARGS=()
+LP_GROUP_SIZE=0
+
+add_partition_to_super() {
+    local name="$1"
+    local path="$2"
+
+    if [ -f "${path}" ]; then
+        local psize
+        psize=$(stat -c%s "${path}")
+        PART_ARGS+=(--partition "${name}:none:${psize}:${SUPER_GROUP}")
+        PART_ARGS+=(--image "${name}=${path}")
+        LP_GROUP_SIZE=$(( LP_GROUP_SIZE + psize ))
+        log "Thêm vào super: ${name} (${psize} bytes)"
+    else
+        warn "Không tìm thấy file ${path}, bỏ qua ${name}."
+    fi
+}
+
+# Donor repacked: system, system_ext, product
+add_partition_to_super "system" "${WORKDIR}/repacked/system.img"
+add_partition_to_super "system_ext" "${WORKDIR}/repacked/system_ext.img"
+add_partition_to_super "product" "${WORKDIR}/repacked/product.img"
+
+# Stock nguyên bản: vendor, vendor_dlkm, system_dlkm, mi_ext
+add_partition_to_super "vendor" "${STOCK_EXT}/vendor.img"
+add_partition_to_super "vendor_dlkm" "${STOCK_EXT}/vendor_dlkm.img"
+add_partition_to_super "system_dlkm" "${STOCK_EXT}/system_dlkm.img"
+add_partition_to_super "mi_ext" "${STOCK_EXT}/mi_ext.img"
+
+if [ "${SUPER_SIZE}" -lt "${LP_GROUP_SIZE}" ]; then
+    SUPER_SIZE=$(( LP_GROUP_SIZE + 128 * 1024 * 1024 ))
+    log "Tự động tăng SUPER_SIZE: ${SUPER_SIZE} bytes"
+fi
+
+SUPER_IMG="${WORKDIR}/super.img"
+lpmake \
+    --metadata-size 65536 \
+    --super-name super \
+    --metadata-slots 2 \
+    --device "super:${SUPER_SIZE}" \
+    --group "${SUPER_GROUP}:${LP_GROUP_SIZE}" \
+    "${PART_ARGS[@]}" \
+    --sparse \
+    --output "${SUPER_IMG}"
+
+log "Nén super.img bằng zstandard..."
+zstd --rm -19 "${SUPER_IMG}" -o "${WORKDIR}/super.zst"
+
+# ==============================================================================
+# BƯỚC 7: ĐÓNG GÓI ROM HOÀN CHỈNH & TẢI LÊN (PACKAGE & UPLOAD)
+# ==============================================================================
+log "=== BƯỚC 7: ĐÓNG GÓI ROM VÀ UPLOAD ==="
+
+PKG_DIR="${WORKDIR}/package"
+mkdir -p "${PKG_DIR}/images"
+
+mv "${WORKDIR}/super.zst" "${PKG_DIR}/images/"
+if [ -d "${STOCK_FW}" ]; then
+    cp -r "${STOCK_FW}/"* "${PKG_DIR}/images/" 2>/dev/null || true
+fi
+
+# Tạo kịch bản Flash Fastboot
+cat << 'EOF' > "${PKG_DIR}/flash_all.sh"
+#!/usr/bin/env bash
+set -e
+echo "=========================================="
+echo "   Flashing Ported HyperOS for Xiaomi     "
+echo "=========================================="
+fastboot flash boot images/boot.img || true
+fastboot flash vendor_boot images/vendor_boot.img || true
+fastboot flash dtbo images/dtbo.img || true
+fastboot flash vbmeta images/vbmeta.img --disable-verity --disable-verification || true
+fastboot flash vbmeta_system images/vbmeta_system.img || true
+fastboot flash vbmeta_vendor images/vbmeta_vendor.img || true
+
+echo "Chuyển sang fastbootd..."
+fastboot reboot fastboot
+sleep 3
+
+if [ -f images/super.zst ]; then
+    echo "Giải nén super.zst..."
+    zstd -d images/super.zst -o images/super.img
+fi
+fastboot flash super images/super.img
+fastboot reboot
+echo "Flash hoàn tất! Thiết bị đang khởi động lại."
+EOF
+chmod +x "${PKG_DIR}/flash_all.sh"
+
+cat << 'EOF' > "${PKG_DIR}/flash_all.bat"
+@echo off
+echo ==========================================
+echo    Flashing Ported HyperOS for Xiaomi     
+echo ==========================================
+fastboot flash boot images\boot.img
+fastboot flash vendor_boot images\vendor_boot.img
+fastboot flash dtbo images\dtbo.img
+fastboot flash vbmeta images\vbmeta.img --disable-verity --disable-verification
+fastboot flash vbmeta_system images\vbmeta_system.img
+fastboot flash vbmeta_vendor images\vbmeta_vendor.img
+
+echo Chuyen sang fastbootd...
+fastboot reboot fastboot
+timeout /t 5
+
+if exist images\super.zst (
+    echo Giai nen super.zst...
+    zstd -d images\super.zst -o images\super.img
 )
-printf '%s\n' "$(basename "$ZIP")" > "$HERE/build_info/output_zip.txt"
-log "done: $ZIP"
+fastboot flash super images\super.img
+fastboot reboot
+echo Flash hoan tat! Thiet bi dang khoi dong lai.
+pause
+EOF
 
-[ "$KEEP_WORK" -eq 1 ] || rm -rf "$DL"
+ZIP_NAME="HyperOS_Port_Xiaomi_$(date +'%Y%m%d_%H%M%S').zip"
+cd "${PKG_DIR}"
+7z a -tzip -mx=4 "${OUTDIR}/${ZIP_NAME}" ./*
+cd "${HERE}"
+
+FINAL_ZIP="${OUTDIR}/${ZIP_NAME}"
+log "Đã tạo ROM flashable: ${FINAL_ZIP}"
+
+# Upload
+case "${UPLOAD_METHOD}" in
+    gofile)
+        SERVER=$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name')
+        if [ -n "${SERVER}" ] && [ "${SERVER}" != "null" ]; then
+            UPLOAD_RES=$(curl -F "file=@${FINAL_ZIP}" "https://${SERVER}.gofile.io/contents/uploadFile")
+            DOWNLOAD_PAGE=$(echo "${UPLOAD_RES}" | jq -r '.data.downloadPage')
+            echo "::notice title=Download Link::${DOWNLOAD_PAGE}"
+            echo "ROM Link: ${DOWNLOAD_PAGE}"
+        else
+            warn "GoFile bận, chuyển sang PixelDrain..."
+            curl -T "${FINAL_ZIP}" https://pixeldrain.com/api/file/
+        fi
+        ;;
+    pixeldrain)
+        UPLOAD_RES=$(curl -s -T "${FINAL_ZIP}" https://pixeldrain.com/api/file/)
+        FILE_ID=$(echo "${UPLOAD_RES}" | jq -r '.id')
+        DOWNLOAD_URL="https://pixeldrain.com/u/${FILE_ID}"
+        echo "::notice title=Download Link::${DOWNLOAD_URL}"
+        echo "ROM Link: ${DOWNLOAD_URL}"
+        ;;
+    release)
+        TAG="port-$(date +'%Y%m%d-%H%M%S')"
+        gh release create "${TAG}" "${FINAL_ZIP}" --title "HyperOS Port Xiaomi ${TAG}" --notes "Automated Port Build"
+        ;;
+esac
+
+log "Hoàn tất Port HyperOS cho Xiaomi!"

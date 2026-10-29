@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
-# Installs deps for Arch/Debian/Ubuntu/Fedora and fetches payload-dumper-rust
-# (optional; the porter has a built-in fallback). Run before ./port.sh.
-
+# Cài đặt dependencies cho HyperOS Port for Xiaomi
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-
-# packages, by role, resolved per distro below
-PKGS_COMMON="python3 unzip zip tar coreutils findutils"
 
 need_sudo() { if [ "$(id -u)" -ne 0 ]; then echo "sudo"; fi; }
 SUDO="$(need_sudo)"
@@ -22,52 +17,43 @@ detect_distro() {
 
 install_packages() {
     local id_line; id_line="$(detect_distro)"
-    echo "== detected: $id_line =="
+    echo "== Detected: $id_line =="
     case "$id_line" in
         *arch*|*manjaro*|*cachyos*|*endeavour*)
-            $SUDO pacman -Sy --needed --noconfirm python aria2 curl unzip zip tar
+            $SUDO pacman -Sy --needed --noconfirm python aria2 curl unzip zip tar erofs-utils zstd p7zip jq
             ;;
         *debian*|*ubuntu*|*mint*|*pop*)
             $SUDO apt-get update
-            $SUDO apt-get install -y python3 aria2 curl unzip zip tar
+            $SUDO apt-get install -y python3 aria2 curl unzip zip tar p7zip-full erofs-utils zstd liblz4-tool jq e2fsprogs simg2img
             ;;
         *fedora*|*rhel*|*centos*)
-            $SUDO dnf install -y python3 aria2 curl unzip zip tar
+            $SUDO dnf install -y python3 aria2 curl unzip zip tar erofs-utils zstd p7zip jq
             ;;
         *)
-            echo "unsupported distro; install manually: python3 aria2 curl unzip zip tar"
-            return 1
+            echo "Vui lòng cài thủ công: python3 aria2 curl unzip zip tar 7z erofs-utils zstd jq"
             ;;
     esac
 }
 
-# rhythmcache/payload-dumper-rust — reads payload.bin or a ROM zip directly.
-PDR_TAG="payload-dumper-rust-v0.8.4"
-PDR_ASSET="payload_dumper-linux-x86_64.zip"
-install_payload_dumper() {
-    local dest="$HERE/bin/Linux/x86_64/payload_dumper"
-    if [ -x "$dest" ] || command -v payload_dumper >/dev/null 2>&1; then
-        echo "== payload_dumper already present =="
-        return 0
+install_tools() {
+    local bin_dir="$HERE/bin"
+    mkdir -p "$bin_dir"
+
+    # payload-dumper-go
+    if ! command -v payload-dumper-go >/dev/null 2>&1 && [ ! -f "$bin_dir/payload-dumper-go" ]; then
+        echo "== Đang tải payload-dumper-go =="
+        curl -sL https://github.com/ssut/payload-dumper-go/releases/download/1.2.2/payload-dumper-go_1.2.2_linux_amd64.tar.gz | tar -xz -C "$bin_dir" payload-dumper-go || true
     fi
-    local url="https://github.com/rhythmcache/payload-dumper-rust/releases/download/${PDR_TAG}/${PDR_ASSET}"
-    local tmp; tmp="$(mktemp -d)"
-    echo "== fetching payload-dumper-rust ${PDR_TAG} =="
-    if curl -fsSL "$url" -o "$tmp/pdr.zip"; then
-        unzip -o -q "$tmp/pdr.zip" -d "$tmp"
-        local bin; bin="$(find "$tmp" -name 'payload_dumper' -type f | head -n1)"
-        if [ -n "$bin" ]; then
-            mkdir -p "$(dirname "$dest")"
-            install -m 0755 "$bin" "$dest"
-            echo "   installed -> $dest"
-        fi
-    else
-        echo "   download failed; the porter will use the built-in Python extractor"
+
+    # lpmake
+    if ! command -v lpmake >/dev/null 2>&1 && [ ! -f "$bin_dir/lpmake" ]; then
+        echo "== Đang tải lpmake =="
+        curl -sL -o "$bin_dir/lpmake" https://github.com/rokibhasansagar/lpmake_static/releases/download/v1.0/lpmake || true
     fi
-    rm -rf "$tmp"
+
+    chmod +x "$bin_dir"/* 2>/dev/null || true
 }
 
 install_packages
-install_payload_dumper
-chmod +x "$HERE/bin/Linux/x86_64/mkfs.erofs" "$HERE/bin/Linux/x86_64/extract.erofs" 2>/dev/null || true
-echo "== requirements installed. now run:  ./port.sh --stock <op13-rom> --hyperos <hyperos-rom> =="
+install_tools
+echo "== Hoàn tất cài đặt phụ thuộc =="
