@@ -622,47 +622,6 @@ if [ "${BUILD_TARGET}" = "dsu" ]; then
     fi
 
     rm -rf "${WORKDIR}/repacked" 2>/dev/null || true
-
-    # Script flash fastbootd cho DSU ROM
-    cat << 'EOF' > "${PKG_DIR}/flash_dsu.sh"
-#!/usr/bin/env bash
-set -e
-echo "=========================================="
-echo "   Flashing Ported HyperOS DSU Partitions "
-echo "=========================================="
-echo "Chuyển sang fastbootd..."
-fastboot reboot fastboot
-sleep 3
-fastboot flash system system.img
-fastboot flash system_ext system_ext.img
-fastboot flash product product.img
-fastboot flash vendor vendor.img
-if [ -f odm.img ]; then
-    fastboot flash odm odm.img
-fi
-fastboot reboot
-echo "Flash hoàn tất! Thiết bị đang khởi động lại."
-EOF
-    chmod +x "${PKG_DIR}/flash_dsu.sh"
-
-    cat << 'EOF' > "${PKG_DIR}/flash_dsu.bat"
-@echo off
-echo ==========================================
-echo    Flashing Ported HyperOS DSU Partitions
-echo ==========================================
-echo Chuyen sang fastbootd...
-fastboot reboot fastboot
-timeout /t 5
-fastboot flash system system.img
-fastboot flash system_ext system_ext.img
-fastboot flash product product.img
-fastboot flash vendor vendor.img
-if exist odm.img fastboot flash odm odm.img
-fastboot reboot
-echo Flash hoan tat! Thiet bi dang khoi dong lai.
-pause
-EOF
-
 else
     log "=== BƯỚC 6: ĐÓNG GÓI SUPER IMAGE (LPMAKE) CHO FULL ROM ==="
 
@@ -728,12 +687,14 @@ set -e
 echo "=========================================="
 echo "   Flashing Ported HyperOS for Xiaomi     "
 echo "=========================================="
-fastboot flash boot images/boot.img || true
-fastboot flash vendor_boot images/vendor_boot.img || true
-fastboot flash dtbo images/dtbo.img || true
-fastboot flash vbmeta images/vbmeta.img --disable-verity --disable-verification || true
-fastboot flash vbmeta_system images/vbmeta_system.img || true
-fastboot flash vbmeta_vendor images/vbmeta_vendor.img || true
+[ -f images/boot.img ] && fastboot flash boot images/boot.img || true
+[ -f images/vendor_boot.img ] && fastboot flash vendor_boot images/vendor_boot.img || true
+[ -f images/dtbo.img ] && fastboot flash dtbo images/dtbo.img || true
+[ -f images/vbmeta.img ] && fastboot flash vbmeta images/vbmeta.img --disable-verity --disable-verification || true
+[ -f images/vbmeta_system.img ] && fastboot flash vbmeta_system images/vbmeta_system.img || true
+[ -f images/vbmeta_vendor.img ] && fastboot flash vbmeta_vendor images/vbmeta_vendor.img || true
+[ -f images/cust.img ] && fastboot flash cust images/cust.img || true
+[ -f images/modem.img ] && fastboot flash modem images/modem.img || true
 
 echo "Chuyển sang fastbootd..."
 fastboot reboot fastboot
@@ -743,7 +704,9 @@ if [ -f images/super.zst ]; then
     echo "Giải nén super.zst..."
     zstd -d images/super.zst -o images/super.img
 fi
-fastboot flash super images/super.img
+if [ -f images/super.img ]; then
+    fastboot flash super images/super.img
+fi
 fastboot reboot
 echo "Flash hoàn tất! Thiết bị đang khởi động lại."
 EOF
@@ -754,12 +717,14 @@ EOF
 echo ==========================================
 echo    Flashing Ported HyperOS for Xiaomi     
 echo ==========================================
-fastboot flash boot images\boot.img
-fastboot flash vendor_boot images\vendor_boot.img
-fastboot flash dtbo images\dtbo.img
-fastboot flash vbmeta images\vbmeta.img --disable-verity --disable-verification
-fastboot flash vbmeta_system images\vbmeta_system.img
-fastboot flash vbmeta_vendor images\vbmeta_vendor.img
+if exist images\boot.img fastboot flash boot images\boot.img
+if exist images\vendor_boot.img fastboot flash vendor_boot images\vendor_boot.img
+if exist images\dtbo.img fastboot flash dtbo images\dtbo.img
+if exist images\vbmeta.img fastboot flash vbmeta images\vbmeta.img --disable-verity --disable-verification
+if exist images\vbmeta_system.img fastboot flash vbmeta_system images\vbmeta_system.img
+if exist images\vbmeta_vendor.img fastboot flash vbmeta_vendor images\vbmeta_vendor.img
+if exist images\cust.img fastboot flash cust images\cust.img
+if exist images\modem.img fastboot flash modem images\modem.img
 
 echo Chuyen sang fastbootd...
 fastboot reboot fastboot
@@ -769,7 +734,9 @@ if exist images\super.zst (
     echo Giai nen super.zst...
     zstd -d images\super.zst -o images\super.img
 )
-fastboot flash super images\super.img
+if exist images\super.img (
+    fastboot flash super images\super.img
+)
 fastboot reboot
 echo Flash hoan tat! Thiet bi dang khoi dong lai.
 pause
