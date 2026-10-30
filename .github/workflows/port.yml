@@ -29,6 +29,14 @@ on:
         options:
           - erofs
           - ext4
+      BUILD_TARGET:
+        description: "Loại ROM đóng gói (full: toàn bộ phân vùng, dsu: chỉ system, system_ext, product donor + vendor, odm stock)"
+        required: false
+        default: "full"
+        type: choice
+        options:
+          - full
+          - dsu
       UPLOAD_METHOD:
         description: "Dịch vụ upload ROM (gdrive, gofile, pixeldrain, release)"
         required: false
@@ -87,6 +95,7 @@ jobs:
           SUPER_SIZE: ${{ inputs.SUPER_SIZE }}
           SUPER_GROUP: ${{ inputs.SUPER_GROUP }}
           FS_TYPE: ${{ inputs.FS_TYPE }}
+          BUILD_TARGET: ${{ inputs.BUILD_TARGET }}
           UPLOAD_METHOD: ${{ inputs.UPLOAD_METHOD }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

@@ -16,6 +16,7 @@ SUPER_SIZE="${SUPER_SIZE:-9126805504}"
 SUPER_GROUP="${SUPER_GROUP:-qti_dynamic_partitions_a}"
 FS_TYPE="${FS_TYPE:-erofs}"
 UPLOAD_METHOD="${UPLOAD_METHOD:-gdrive}"
+BUILD_TARGET="${BUILD_TARGET:-full}" # full hoặc dsu
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -25,6 +26,7 @@ while [ $# -gt 0 ]; do
         --super-group) SUPER_GROUP="$2"; shift 2;;
         --fs-type) FS_TYPE="$2"; shift 2;;
         --upload) UPLOAD_METHOD="$2"; shift 2;;
+        --target|--build-target) BUILD_TARGET="$2"; shift 2;;
         *) shift;;
     esac
 done
@@ -566,20 +568,30 @@ add_partition_to_super() {
     fi
 }
 
-add_partition_to_super "system" "${WORKDIR}/repacked/system.img"
-add_partition_to_super "system_ext" "${WORKDIR}/repacked/system_ext.img"
-add_partition_to_super "product" "${WORKDIR}/repacked/product.img"
-add_partition_to_super "vendor" "${STOCK_EXT}/vendor.img"
-add_partition_to_super "vendor_dlkm" "${STOCK_EXT}/vendor_dlkm.img"
-add_partition_to_super "system_dlkm" "${STOCK_EXT}/system_dlkm.img"
-add_partition_to_super "mi_ext" "${STOCK_EXT}/mi_ext.img"
-add_partition_to_super "odm" "${STOCK_EXT}/odm.img"
+if [ "${BUILD_TARGET}" = "dsu" ]; then
+    log "=== CHẾ ĐỘ BUILD DSU ROM ==="
+    log "Chỉ đóng gói 5 phân vùng: system, system_ext, product (donor modified) + vendor, odm (stock)"
+    add_partition_to_super "system" "${WORKDIR}/repacked/system.img"
+    add_partition_to_super "system_ext" "${WORKDIR}/repacked/system_ext.img"
+    add_partition_to_super "product" "${WORKDIR}/repacked/product.img"
+    add_partition_to_super "vendor" "${STOCK_EXT}/vendor.img"
+    add_partition_to_super "odm" "${STOCK_EXT}/odm.img"
+else
+    log "=== CHẾ ĐỘ BUILD FULL ROM ==="
+    add_partition_to_super "system" "${WORKDIR}/repacked/system.img"
+    add_partition_to_super "system_ext" "${WORKDIR}/repacked/system_ext.img"
+    add_partition_to_super "product" "${WORKDIR}/repacked/product.img"
+    add_partition_to_super "vendor" "${STOCK_EXT}/vendor.img"
+    add_partition_to_super "vendor_dlkm" "${STOCK_EXT}/vendor_dlkm.img"
+    add_partition_to_super "system_dlkm" "${STOCK_EXT}/system_dlkm.img"
+    add_partition_to_super "mi_ext" "${STOCK_EXT}/mi_ext.img"
+    add_partition_to_super "odm" "${STOCK_EXT}/odm.img"
+fi
 
 if [ "${SUPER_SIZE}" -lt "${LP_GROUP_SIZE}" ]; then
     SUPER_SIZE=$(( LP_GROUP_SIZE + 64 * 1024 * 1024 ))
     log "Tự động tăng SUPER_SIZE: ${SUPER_SIZE} bytes"
 fi
-
 SUPER_IMG="${WORKDIR}/super.img"
 LPMAKE_BIN="$(command -v lpmake || echo "${HERE}/bin/Linux/x86_64/lpmake")"
 [ -x "${LPMAKE_BIN}" ] || chmod +x "${LPMAKE_BIN}" 2>/dev/null || true
@@ -665,7 +677,11 @@ echo Flash hoan tat! Thiet bi dang khoi dong lai.
 pause
 EOF
 
-ZIP_NAME="HyperOS_Port_Xiaomi_$(date +'%Y%m%d_%H%M%S').zip"
+if [ "${BUILD_TARGET}" = "dsu" ]; then
+    ZIP_NAME="HyperOS_Port_DSU_Xiaomi_$(date +'%Y%m%d_%H%M%S').zip"
+else
+    ZIP_NAME="HyperOS_Port_Xiaomi_$(date +'%Y%m%d_%H%M%S').zip"
+fi
 cd "${PKG_DIR}"
 7z a -tzip -mx=4 "${OUTDIR}/${ZIP_NAME}" ./* >&2
 cd "${HERE}"
