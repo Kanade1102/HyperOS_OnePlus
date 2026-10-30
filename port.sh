@@ -242,10 +242,13 @@ PERM_RESULT=()
 HOS4_DETECTED=false
 HOS4_PATCHES_APPLIED=()
 
-# Phát hiện HyperOS 4 từ Donor ROM
+# Phát hiện HyperOS 4 từ Donor ROM (Android 17 / SDK 37 / OS4.x)
+if [[ "${DONOR_URL}" =~ OS4\. ]] || [[ "${DONOR_URL}" =~ OS4_ ]]; then
+    HOS4_DETECTED=true
+fi
 DONOR_BUILD_PROPS=$(find "${WORKDIR}/donor/unpacked" -type f -name "build.prop" 2>/dev/null)
 for bprop in ${DONOR_BUILD_PROPS}; do
-    if grep -q -E "ro\.build\.version\.incremental=.*OS4\.|ro\.miui\.ui\.version\.name=V816|ro\.system\.build\.version\.sdk=37|ro\.build\.version\.release=17" "${bprop}" 2>/dev/null; then
+    if grep -q -E "ro\.build\.version\.incremental=.*OS4\.|ro\.system\.build\.version\.sdk=37|ro\.build\.version\.sdk=37|ro\.system\.build\.version\.release=17|ro\.build\.version\.release=17" "${bprop}" 2>/dev/null; then
         HOS4_DETECTED=true
         break
     fi
@@ -295,6 +298,20 @@ else
     VNDK_RESULTS+=("Missing_Stock_APEX")
 fi
 
+# Fallback nếu chưa nhận diện được VNDK version từ APEX
+if [ "${VNDK_VERSION_NUM}" -eq 99 ]; then
+    STOCK_VENDOR_PROP=$(find "${WORKDIR}/stock/unpacked/vendor" -type f -name "build.prop" 2>/dev/null | head -n 1)
+    if [ -f "${STOCK_VENDOR_PROP}" ]; then
+        local prop_vndk
+        prop_vndk=$(grep -E "^ro\.vndk\.version=" "${STOCK_VENDOR_PROP}" | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
+        if [ -n "${prop_vndk}" ] && [[ "${prop_vndk}" =~ ^[0-9]+$ ]]; then
+            log "  [+] Bổ sung nhận diện VNDK version từ Stock vendor build.prop: v${prop_vndk}"
+            VNDK_VERSIONS+=("${prop_vndk}")
+            VNDK_VERSION_NUM="${prop_vndk}"
+            VNDK_RESULTS+=("v${prop_vndk}_vendor_prop")
+        fi
+    fi
+fi
 # 4.2 Copy Device Features & Display Config
 log "--- [4.2] Đồng bộ Device Features & Display Config ---"
 STOCK_FEAT_DIR=$(find "${WORKDIR}/stock/unpacked/product" -type d -name "device_features" 2>/dev/null | head -n 1)
@@ -357,7 +374,7 @@ if [ "${HOS4_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; then
     log "  [>>>] Thỏa mãn điều kiện! Bắt đầu áp dụng MIO-KITCHEN Patchset..."
 
     # 4.3.1 Cập nhật system_ext VINTF manifest khai báo đầy đủ các version VNDK để tránh mismatch FCM
-    DONOR_SYS_EXT_VINTF=$(find "${WORKDIR}/donor/unpacked/system_ext" -type f -name "manifest.xml" 2>/dev/null | grep "etc/vintf/manifest.xml" | head -n 1)
+    DONOR_SYS_EXT_VINTF=$(find "${WORKDIR}/donor/unpacked/system_ext" -type f -path "*/etc/vintf/manifest.xml" 2>/dev/null | head -n 1)
     if [ -f "${DONOR_SYS_EXT_VINTF}" ]; then
         for ver in "${VNDK_VERSIONS[@]}"; do
             if [ "${ver}" -le 32 ]; then
