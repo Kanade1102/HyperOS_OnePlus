@@ -78,6 +78,7 @@ def progress(status: str, previous: str) -> str:
         result.append(f"{mark} {label}")
     return "\n".join(result)
 
+
 def actions_url() -> str:
     server = os.getenv("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
     repo = os.getenv("GITHUB_REPOSITORY", "")
@@ -111,7 +112,6 @@ def get_chat_id(token: str) -> str:
     chat_id = os.getenv("TELEGRAM_CHAT_ID") or os.getenv("BUILDER_ID") or os.getenv("TELEGRAM_CHANNEL_ID", "")
     if chat_id:
         return str(chat_id).strip()
-    # Thử lấy update gần nhất từ Telegram Bot nếu chưa set chat_id
     try:
         req = urllib.request.Request(f"https://api.telegram.org/bot{token}/getUpdates")
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -121,10 +121,10 @@ def get_chat_id(token: str) -> str:
                     msg = upd.get("message") or upd.get("channel_post")
                     if msg and "chat" in msg:
                         cid = str(msg["chat"]["id"])
-                        print(f"Auto-detected Telegram Chat ID: {cid}")
+                        print(f"Auto-detected Telegram Chat ID: {cid}", flush=True)
                         return cid
     except Exception as exc:
-        print(f"Không thể tự động dò chat_id: {exc}")
+        print(f"Không thể tự động dò chat_id: {exc}", flush=True)
     return ""
 
 
@@ -151,12 +151,14 @@ def message(status: str) -> str:
     if status == "success":
         reached = len(stages)
 
+    badge = f"🔥 {build_target} ROM" if "DSU" in build_target else f"📦 {build_target} ROM"
+
     lines = [
         f"<b>📱 HYPEROS PORT FOR XIAOMI</b>",
         f"━━━━━━━━━━━━━━━━━━",
         f"• <b>Trạng thái:</b> <code>{esc(marker)}</code> ({reached}/{len(stages)})",
         f"• <b>Giai đoạn:</b> <i>{esc(title)}</i>",
-        f"• <b>Chế độ build:</b> <code>{esc(build_target)} ROM</code>",
+        f"• <b>Chế độ build:</b> <code>{badge}</code>",
         f"• <b>Mã Run ID:</b> <code>#{esc(build_id)}</code> · <i>{esc(updated)}</i>",
         f"━━━━━━━━━━━━━━━━━━",
         f"<b>📋 Tiến trình chi tiết:</b>",
@@ -166,8 +168,10 @@ def message(status: str) -> str:
 
     stock_url = os.getenv("STOCK_URL", "")
     donor_url = os.getenv("DONOR_URL", "")
-    lines.append(f"• <b>Stock:</b> <a href=\"{esc(stock_url)}\">{esc(format_rom_name(stock_url))}</a>" if stock_url else "• <b>Stock:</b> <i>Chưa cấu hình</i>")
-    lines.append(f"• <b>Donor:</b> <a href=\"{esc(donor_url)}\">{esc(format_rom_name(donor_url))}</a>" if donor_url else "• <b>Donor:</b> <i>Chưa cấu hình</i>")
+    stock_link = f"<a href='{esc(stock_url)}'>{esc(format_rom_name(stock_url))}</a>" if stock_url else "<i>Chưa cấu hình</i>"
+    lines.append(f"• <b>Stock:</b> {stock_link}")
+    donor_link = f"<a href='{esc(donor_url)}'>{esc(format_rom_name(donor_url))}</a>" if donor_url else "<i>Chưa cấu hình</i>"
+    lines.append(f"• <b>Donor:</b> {donor_link}")
 
     unpacked_info = read("unpacked_partitions.txt")
     if unpacked_info:
@@ -179,28 +183,42 @@ def message(status: str) -> str:
 
     output_url = read("output_url.txt")
     if output_url:
-        lines.append(f"━━━━━━━━━━━━━━━━━━\n🎉 <b>Link tải ROM:</b>\n👉 <a href=\"{esc(output_url)}\">{esc(output_url)}</a>")
+        lines.append(f"━━━━━━━━━━━━━━━━━━\n🎉 <b>Link tải ROM:</b>\n👉 <a href='{esc(output_url)}'>{esc(output_url)}</a>")
 
     if actions_url():
-        lines.append(f"🔗 <a href=\"{esc(actions_url())}\">Xem trực tiếp trên GitHub Actions</a>")
+        lines.append(f"🔗 <a href='{esc(actions_url())}'>Xem trực tiếp trên GitHub Actions</a>")
 
     if status == "fail":
         lines.append(f"━━━━━━━━━━━━━━━━━━\n⚠️ <b>Lỗi phát hiện:</b>\n<code>{esc(reason_from_log())}</code>\n<i>(File log chi tiết đã được bot gửi bên dưới)</i>")
 
     return "\n".join(lines)[:4000]
 
+
 def api(token: str, method: str, payload: dict[str, object]) -> dict:
-    body = urllib.parse.urlencode(payload).encode()
+    body = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/{method}", data=body
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=body,
+        headers={"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        if "message is not modified" in detail.lower():
+            return {"ok": True, "result": True}
+        if "can't parse entities" in detail.lower() and "parse_mode" in payload:
+            clean = dict(payload)
+            del clean["parse_mode"]
+            return api(token, method, clean)
+        print(f"Telegram API Error ({method}): {exc.code} - {detail}", flush=True)
+        raise
 
 
 def send_document(token: str, chat_id: str, file_path: Path, caption: str = "") -> None:
     if not file_path.exists():
-        print(f"File log {file_path} không tồn tại.")
+        print(f"File log {file_path} không tồn tại.", flush=True)
         return
     boundary = "----FormBoundary" + os.urandom(16).hex()
     body = bytearray()
@@ -220,34 +238,64 @@ def send_document(token: str, chat_id: str, file_path: Path, caption: str = "") 
         data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        res = json.loads(resp.read().decode("utf-8"))
-        if res.get("ok"):
-            print(f"Đã gửi file log {filename} thành công tới chat {chat_id}.")
-        else:
-            print(f"Lỗi gửi log: {res}")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+            if res.get("ok"):
+                print(f"Đã gửi file log {filename} thành công tới chat {chat_id}.", flush=True)
+            else:
+                print(f"Lỗi gửi log: {res}", flush=True)
+    except Exception as exc:
+        print(f"Lỗi upload log: {exc}", flush=True)
 
 
-def final_alert(status: str) -> str:
-    titles = {
-        "success": "🎉 PORT HYPEROS THÀNH CÔNG!",
-        "fail": "⚠️ BUILD HYPEROS THẤT BẠI!",
-        "cancelled": "⛔ BUILD ĐÃ BỊ HỦY!",
-    }
-    lines = [
-        f"<b>{titles.get(status, status.upper())}</b>",
-        f"• <b>Mã build:</b> <code>#{esc(os.getenv('GITHUB_RUN_NUMBER', 'manual'))}</code>",
-    ]
+def final_alert(status: str) -> tuple[str, dict | None]:
+    build_id = os.getenv("TELEGRAM_BUILD_ID") or os.getenv("GITHUB_RUN_NUMBER", "manual")
+    build_target = os.getenv("BUILD_TARGET", "full").upper()
     output_zip = read("output_zip.txt")
-    if output_zip:
-        lines.append(f"• <b>Tệp ROM:</b> <code>{esc(output_zip)}</code>")
     url = read("output_url.txt")
-    if url:
-        lines.append(f"• <b>Link Google Drive:</b> <a href=\"{esc(url)}\">Tải ROM tại đây</a>")
-    if status == "fail":
-        lines.append(f"• <b>Lý do lỗi:</b> <code>{esc(reason_from_log())}</code>")
-        lines.append("<i>File log build_action.log được đính kèm ngay sau đây.</i>")
-    return "\n".join(lines)
+    badge = f"🔥 {build_target} ROM" if "DSU" in build_target else f"📦 {build_target} ROM"
+
+    if status == "success":
+        lines = [
+            "🎉 <b>PORT HYPEROS THÀNH CÔNG!</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"• <b>Mã build:</b> <code>#{esc(build_id)}</code>",
+            f"• <b>Chế độ build:</b> <code>{badge}</code>",
+        ]
+        if output_zip:
+            lines.append(f"• <b>Tệp ROM:</b> <code>{esc(output_zip)}</code>")
+        if url:
+            lines.append(f"• <b>Link tải ROM:</b>\n👉 <a href='{esc(url)}'>{esc(url)}</a>")
+        lines.append("━━━━━━━━━━━━━━━━━━")
+        lines.append("<i>Quá trình port đã hoàn tất và sẵn sàng flash!</i>")
+    elif status == "cancelled":
+        lines = [
+            "⛔ <b>BUILD HYPEROS ĐÃ BỊ HỦY!</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"• <b>Mã build:</b> <code>#{esc(build_id)}</code>",
+            "• <b>Trạng thái:</b> <i>Đã bị hủy bởi người dùng hoặc hệ thống.</i>"
+        ]
+    else:
+        lines = [
+            "❌ <b>BUILD HYPEROS THẤT BẠI!</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"• <b>Mã build:</b> <code>#{esc(build_id)}</code>",
+            f"• <b>Lý do lỗi:</b> <code>{esc(reason_from_log())}</code>",
+            "━━━━━━━━━━━━━━━━━━",
+            "<i>(File log build_action.log chi tiết được đính kèm bên dưới)</i>"
+        ]
+
+    kb_buttons = []
+    if status == "success" and url:
+        btn_label = "📥 Tải ROM (Google Drive)" if "drive.google" in url else ("📥 Tải ROM (PixelDrain)" if "pixeldrain" in url else "📥 Tải ROM Ngay")
+        kb_buttons.append([{"text": btn_label, "url": url}])
+    if actions_url():
+        kb_buttons.append([{"text": "🌐 Chi Tiết GitHub Actions", "url": actions_url()}])
+
+    reply_markup = {"inline_keyboard": kb_buttons} if kb_buttons else None
+    return "\n".join(lines), reply_markup
+
 
 def main() -> int:
     cmd = sys.argv[1].lower() if len(sys.argv) > 1 else "start"
@@ -255,7 +303,7 @@ def main() -> int:
     chat_id = get_chat_id(token)
 
     if not chat_id:
-        print("Bỏ qua gửi Telegram: không có TELEGRAM_CHAT_ID và chưa có update nào từ bot.")
+        print("Bỏ qua gửi Telegram: không có TELEGRAM_CHAT_ID và chưa có update nào từ bot.", flush=True)
         return 0
 
     if cmd == "send_log":
@@ -268,12 +316,22 @@ def main() -> int:
 
     status = ALIASES.get(cmd, cmd)
     message_id = os.getenv("TELEGRAM_MSG_ID", "") or read("message_id.txt")
+    url = read("output_url.txt")
+
+    edit_kb = []
+    if status == "success" and url:
+        edit_kb.append([{"text": "📥 Tải ROM Ngay", "url": url}])
+    if actions_url():
+        edit_kb.append([{"text": "🌐 Xem Trên GitHub Actions", "url": actions_url()}])
+
     payload: dict[str, object] = {
         "chat_id": chat_id,
         "text": message(status),
         "parse_mode": "HTML",
-        "disable_web_page_preview": "true",
+        "disable_web_page_preview": True,
     }
+    if edit_kb:
+        payload["reply_markup"] = {"inline_keyboard": edit_kb}
 
     try:
         if message_id:
@@ -294,9 +352,19 @@ def main() -> int:
                 write("message_id.txt", new_id)
 
         if status in FINAL:
-            api(token, "sendMessage", {**payload, "text": final_alert(status)})
+            alert_text, alert_kb = final_alert(status)
+            final_payload = {
+                "chat_id": chat_id,
+                "text": alert_text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            }
+            if alert_kb:
+                final_payload["reply_markup"] = alert_kb
+            api(token, "sendMessage", final_payload)
+            print(f"Đã gửi thông báo hoàn tất ({status}) tới chat {chat_id}.", flush=True)
     except Exception as exc:
-        print(f"Lỗi gửi tin nhắn Telegram: {exc}")
+        print(f"Lỗi gửi tin nhắn Telegram: {exc}", flush=True)
 
     return 0
 
