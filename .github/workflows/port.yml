@@ -65,6 +65,7 @@ jobs:
       GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
       STOCK_URL: ${{ inputs.STOCK_URL }}
       DONOR_URL: ${{ inputs.DONOR_URL }}
+      BUILD_TARGET: ${{ inputs.BUILD_TARGET }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
