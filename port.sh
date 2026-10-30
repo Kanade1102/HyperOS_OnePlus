@@ -107,8 +107,10 @@ extract_rom_images() {
     log "Trích xuất $(basename "${file}") (${parts})..."
 
     if command -v payload-dumper-go >/dev/null 2>&1; then
-        # Lọc ký tự điều khiển con trỏ/xóa dòng (\r, ANSI escapes) tránh sinh hàng chục nghìn dòng trống trong log GitHub Actions
-        payload-dumper-go -o "${target_dir}" -p "${parts}" "${file}" 2>&1 | tr '\r' '\n' | grep -v -E '^(\.\.\.|…|\s*)$' >&2 || true
+        # Lọc triệt để ANSI escape codes (\x1b[...]), carriage return (\r) và các ký tự ellipsis (…)
+        payload-dumper-go -o "${target_dir}" -p "${parts}" "${file}" 2>&1 | \
+            sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tr '\r' '\n' | \
+            grep -v -E '^([[:space:]]*|[.…]+[[:space:]]*)$' >&2 || true
     fi
 
     # Kiểm tra nếu chưa trích xuất được (ví dụ fastboot rom)
@@ -127,7 +129,9 @@ extract_rom_images() {
         payload_file=$(find "${tmp_extract}" -name "payload.bin" | head -n 1)
 
         if [ -n "${payload_file}" ] && [ -f "${payload_file}" ]; then
-            payload-dumper-go -o "${target_dir}" -p "${parts}" "${payload_file}" 2>&1 | tr '\r' '\n' | grep -v -E '^(\.\.\.|…|\s*)$' >&2 || true
+            payload-dumper-go -o "${target_dir}" -p "${parts}" "${payload_file}" 2>&1 | \
+                sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tr '\r' '\n' | \
+                grep -v -E '^([[:space:]]*|[.…]+[[:space:]]*)$' >&2 || true
         else
             find "${tmp_extract}" -type f -name "*.img" -exec mv {} "${target_dir}/" \; 2>/dev/null || true
         fi
