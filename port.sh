@@ -239,10 +239,22 @@ log "=== BƯỚC 4: CHỈNH SỬA & VÁ LỖI (MODIFY & PATCH) ==="
 modify_and_patch() {
 
 VNDK_RESULT="Không phát hiện"
+VNDK_VERSION_NUM=99
 FEATURES_COPIED=()
 DISPLAY_COPIED=()
 PERM_RESULT=()
+HOS4_DETECTED=false
+HOS4_PATCHES_APPLIED=()
 
+# Phát hiện HyperOS 4 từ Donor ROM
+DONOR_BUILD_PROPS=$(find "${WORKDIR}/donor/unpacked" -type f -name "build.prop" 2>/dev/null)
+for bprop in ${DONOR_BUILD_PROPS}; do
+    if grep -q -E "ro\.build\.version\.incremental=.*OS4\.|ro\.miui\.ui\.version\.name=V816|ro\.system\.build\.version\.sdk=37|ro\.build\.version\.release=17" "${bprop}" 2>/dev/null; then
+        HOS4_DETECTED=true
+        break
+    fi
+done
+log "  [*] Nhận diện hệ điều hành Donor: HOS4_DETECTED=${HOS4_DETECTED}"
 # 4.1 Copy VNDK APEX
 log "--- [4.1] Xử lý đồng bộ VNDK APEX ---"
 STOCK_APEX=$(find "${WORKDIR}/stock/unpacked/system_ext" -type d -name "apex" 2>/dev/null | head -n 1)
@@ -267,6 +279,10 @@ if [ -n "${STOCK_APEX}" ] && [ -d "${STOCK_APEX}" ]; then
             cp -r -a "${vndk_item}" "${DONOR_APEX}/"
             log "  [✓] Hoàn tất đồng bộ ${vndk_name}"
             VNDK_RESULT="${vndk_name}"
+            # Lấy số version từ vndk_name (vd: com.android.vndk.v31 -> 31)
+            local vnum
+            vnum=$(echo "${vndk_name}" | grep -o -E '[0-9]+' | head -n 1 || echo 99)
+            [ -n "${vnum}" ] && VNDK_VERSION_NUM=${vnum}
         fi
     done
     if [ "${vndk_found}" != "true" ]; then
@@ -331,8 +347,47 @@ for dcfg in displayconfig display_config; do
         log "  [✓] Đã sao chép display config sang ${DONOR_DISP_DIR}/"
     fi
 done
-# 4.3 Cập nhật phân quyền
-log "--- [4.3] Cập nhật phân quyền file hệ thống (Permissions Fix) ---"
+# 4.3 Áp dụng Patch MIO-KITCHEN (Chỉ áp dụng khi là HyperOS 4 VÀ VNDK <= 32)
+log "--- [4.3] Kiểm tra điều kiện áp dụng Patch MIO-KITCHEN (HOS4 + VNDK <= 32) ---"
+log "    • HyperOS 4: ${HOS4_DETECTED}"
+log "    • VNDK Version phát hiện: ${VNDK_VERSION_NUM} (Yêu cầu: <= 32)"
+
+if [ "${HOS4_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; then
+    log "  [>>>] Thỏa mãn điều kiện! Bắt đầu áp dụng MIO-KITCHEN Patchset..."
+
+    # 4.3.1 Cập nhật system_ext VINTF manifest khai báo thêm version VNDK cũ để tránh mismatch FCM
+    DONOR_SYS_EXT_VINTF=$(find "${WORKDIR}/donor/unpacked/system_ext" -type f -name "manifest.xml" 2>/dev/null | grep "etc/vintf/manifest.xml" | head -n 1)
+    if [ -f "${DONOR_SYS_EXT_VINTF}" ]; then
+        if ! grep -q "<version>${VNDK_VERSION_NUM}</version>" "${DONOR_SYS_EXT_VINTF}"; then
+            log "  [+] Bổ sung <vendor-ndk><version>${VNDK_VERSION_NUM}</version></vendor-ndk> vào ${DONOR_SYS_EXT_VINTF}..."
+            sed -i "/<\/manifest>/i \    <vendor-ndk>\n        <version>${VNDK_VERSION_NUM}<\/version>\n    <\/vendor-ndk>" "${DONOR_SYS_EXT_VINTF}"
+            HOS4_PATCHES_APPLIED+=("VINTF_VNDK_${VNDK_VERSION_NUM}")
+        fi
+    fi
+
+    # 4.3.2 Cập nhật SELinux Policy: Gắn typepermissive bridge & AVC fix vào plat_sepolicy.cil
+    DONOR_PLAT_SEPOLICY=$(find "${WORKDIR}/donor/unpacked/system" -type f -name "plat_sepolicy.cil" 2>/dev/null | head -n 1)
+    SEPOLICY_PATCH="${HERE}/fixes/hyperos4/plat_sepolicy_patch.cil"
+    if [ -f "${DONOR_PLAT_SEPOLICY}" ] && [ -f "${SEPOLICY_PATCH}" ]; then
+        if ! grep -q "Xiaomi Legacy HAL Permissive Bridge" "${DONOR_PLAT_SEPOLICY}"; then
+            log "  [+] Ghép SELinux Permissive Bridge & AVC fix rules vào plat_sepolicy.cil..."
+            cat "${SEPOLICY_PATCH}" >> "${DONOR_PLAT_SEPOLICY}"
+            
+            # Cập nhật lại sha256 checksum tương ứng nếu file hash tồn tại
+            DONOR_SEPOLICY_HASH=$(dirname "${DONOR_PLAT_SEPOLICY}")/plat_sepolicy_and_mapping.sha256
+            if [ -f "${DONOR_SEPOLICY_HASH}" ]; then
+                sha256sum "${DONOR_PLAT_SEPOLICY}" | cut -d' ' -f1 > "${DONOR_SEPOLICY_HASH}"
+                log "  [✓] Đã cập nhật plat_sepolicy_and_mapping.sha256"
+            fi
+            HOS4_PATCHES_APPLIED+=("SELINUX_PERMISSIVE_BRIDGE")
+        fi
+    fi
+else
+    log "  [i] Bỏ qua MIO-KITCHEN Patchset (Không thỏa mãn đồng thời HyperOS 4 và VNDK <= 32)."
+fi
+
+# 4.4 Cập nhật phân quyền
+log "--- [4.4] Cập nhật phân quyền file hệ thống (Permissions Fix) ---"
 for part in system system_ext product; do
     target_dir="${WORKDIR}/donor/unpacked/${part}"
     if [ -d "${target_dir}" ]; then
@@ -354,7 +409,8 @@ done
 
 mkdir -p "${HERE}/build_info"
 {
-    echo "VNDK: ${VNDK_RESULT}"
+    echo "VNDK: ${VNDK_RESULT} (v${VNDK_VERSION_NUM})"
+    echo "HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
     echo "Features: ${FEATURES_COPIED[*]:-None}"
     echo "Display: ${DISPLAY_COPIED[*]:-None}"
     echo "Permissions: ${PERM_RESULT[*]:-None} (755/644)"
@@ -362,7 +418,8 @@ mkdir -p "${HERE}/build_info"
 
 log "=========================================================="
 log "[✓] Tổng kết trạng thái chỉnh sửa ROM (Patch Summary):"
-log "    • VNDK APEX: ${VNDK_RESULT}"
+log "    • VNDK APEX: ${VNDK_RESULT} (v${VNDK_VERSION_NUM})"
+log "    • HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
 log "    • Device Features: ${FEATURES_COPIED[*]:-None}"
 log "    • Display Config: ${DISPLAY_COPIED[*]:-None}"
 log "    • Permissions Fix: ${PERM_RESULT[*]:-None} (755/644)"
