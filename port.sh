@@ -330,6 +330,8 @@ fi
 
 if [ -n "${STOCK_FEAT_DIR}" ] && [ -d "${STOCK_FEAT_DIR}" ] && [ -n "${DONOR_FEAT_DIR}" ]; then
     log "  [+] Đồng bộ device_features (${STOCK_FEAT_DIR} -> ${DONOR_FEAT_DIR}):"
+    log "      -> Xóa sạch toàn bộ device_features cũ của Donor..."
+    rm -rf "${DONOR_FEAT_DIR}"
     mkdir -p "${DONOR_FEAT_DIR}"
     for feat in "${STOCK_FEAT_DIR}"/*; do
         if [ -e "${feat}" ]; then
@@ -340,7 +342,7 @@ if [ -n "${STOCK_FEAT_DIR}" ] && [ -d "${STOCK_FEAT_DIR}" ] && [ -n "${DONOR_FEA
             FEATURES_COPIED+=("${fname}")
         fi
     done
-    log "  [✓] Đã sao chép ${#FEATURES_COPIED[@]} file device_features sang ${DONOR_FEAT_DIR}/"
+    log "  [✓] Đã sao chép ${#FEATURES_COPIED[@]} file device_features sang ${DONOR_FEAT_DIR}/ (chỉ giữ của Stock)"
 else
     warn "  [!] Không tìm thấy device_features (Stock: ${STOCK_FEAT_DIR}, Donor: ${DONOR_FEAT_DIR})"
 fi
@@ -357,6 +359,8 @@ for dcfg in displayconfig display_config; do
 
     if [ -n "${STOCK_DISP_DIR}" ] && [ -d "${STOCK_DISP_DIR}" ] && [ -n "${DONOR_DISP_DIR}" ]; then
         log "  [+] Đồng bộ ${dcfg} (${STOCK_DISP_DIR} -> ${DONOR_DISP_DIR}):"
+        log "      -> Xóa sạch toàn bộ ${dcfg} cũ của Donor..."
+        rm -rf "${DONOR_DISP_DIR}"
         mkdir -p "${DONOR_DISP_DIR}"
         for cfg in "${STOCK_DISP_DIR}"/*; do
             if [ -e "${cfg}" ]; then
@@ -367,7 +371,7 @@ for dcfg in displayconfig display_config; do
                 DISPLAY_COPIED+=("${cname}")
             fi
         done
-        log "  [✓] Đã sao chép display config sang ${DONOR_DISP_DIR}/"
+        log "  [✓] Đã sao chép display config sang ${DONOR_DISP_DIR}/ (chỉ giữ của Stock)"
     fi
 done
 
