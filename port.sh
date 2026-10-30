@@ -174,38 +174,31 @@ unpack_img() {
     fi
 
     mkdir -p "${out}"
-    local img_size
-    img_size=$(stat -c%s "${img}" 2>/dev/null || echo 0)
-    log "[3.UNPACK] Bắt đầu unpack: [${src_label}] ${part_name}.img (${img_size} bytes) -> ${out}"
+    log "unpacking ${part_name} partition"
 
     local status="failed"
     if command -v extract.erofs >/dev/null 2>&1; then
-        log "  ↳ Thử unpack bằng extract.erofs..."
-        if extract.erofs -i "${img}" -x -s -f -o "${out}" 2>&1 | sed 's/^/    [extract.erofs] /'; then
+        if extract.erofs -i "${img}" -x -s -f -o "${out}" >/dev/null 2>&1; then
             status="extract.erofs"
         fi
     fi
 
     if [ "${status}" = "failed" ] && command -v fsck.erofs >/dev/null 2>&1; then
-        log "  ↳ Thử fallback bằng fsck.erofs..."
-        if fsck.erofs --extract="${out}" "${img}" 2>&1 | sed 's/^/    [fsck.erofs] /'; then
+        if fsck.erofs --extract="${out}" "${img}" >/dev/null 2>&1; then
             status="fsck.erofs"
         fi
     fi
 
     if [ "${status}" = "failed" ]; then
-        log "  ↳ Thử fallback bằng 7z (EXT4 / Archive)..."
-        if 7z x -y "${img}" -o"${out}" 2>&1 | grep -E "Extracting|Everything is Ok|Errors:" | sed 's/^/    [7z] /'; then
+        if 7z x -y "${img}" -o"${out}" >/dev/null 2>&1; then
             status="7z"
         fi
     fi
 
     local file_count
     file_count=$(find "${out}" -mindepth 1 2>/dev/null | wc -l)
-    if [ "${file_count}" -gt 0 ]; then
-        log "[✓] Unpack thành công [${src_label}] ${part_name} qua ${status} (tổng cộng ${file_count} mục/tệp)."
-    else
-        error "[✗] Lỗi: Thư mục ${out} rỗng sau khi unpack ${img}!"
+    if [ "${file_count}" -eq 0 ]; then
+        error "Failed to unpack ${part_name} partition (${img} -> ${out})"
     fi
 }
 
