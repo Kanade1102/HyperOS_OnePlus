@@ -240,7 +240,8 @@ log "=== BƯỚC 4: CHỈNH SỬA & VÁ LỖI (MODIFY & PATCH) ==="
 
 modify_and_patch() {
 
-VNDK_RESULT="Không phát hiện"
+VNDK_RESULTS=()
+VNDK_VERSIONS=()
 VNDK_VERSION_NUM=99
 FEATURES_COPIED=()
 DISPLAY_COPIED=()
@@ -258,7 +259,7 @@ for bprop in ${DONOR_BUILD_PROPS}; do
 done
 log "  [*] Nhận diện hệ điều hành Donor: HOS4_DETECTED=${HOS4_DETECTED}"
 # 4.1 Copy VNDK APEX
-log "--- [4.1] Xử lý đồng bộ VNDK APEX ---"
+log "--- [4.1] Xử lý đồng bộ toàn bộ VNDK APEX (Full Versions) ---"
 STOCK_APEX=$(find "${WORKDIR}/stock/unpacked/system_ext" -type d -name "apex" 2>/dev/null | head -n 1)
 [ -z "${STOCK_APEX}" ] && STOCK_APEX=$(find "${WORKDIR}/stock" -type d -name "apex" 2>/dev/null | head -n 1)
 
@@ -274,26 +275,31 @@ if [ -n "${STOCK_APEX}" ] && [ -d "${STOCK_APEX}" ]; then
             vndk_found=true
             local vndk_name
             vndk_name=$(basename "${vndk_item}")
-            log "  [+] Phát hiện VNDK APEX từ Stock: ${vndk_name}"
-            log "      Xóa VNDK cũ trong Donor: ${DONOR_APEX}/${vndk_name}"
+            log "  [+] Phát hiện VNDK APEX: ${vndk_name}"
+            log "      -> Xóa bản cũ trong Donor (nếu có): ${DONOR_APEX}/${vndk_name}"
             rm -rf "${DONOR_APEX}/${vndk_name}"
-            log "      Sao chép: ${vndk_item} -> ${DONOR_APEX}/"
+            log "      -> Sao chép full: ${vndk_item} -> ${DONOR_APEX}/"
             cp -r -a "${vndk_item}" "${DONOR_APEX}/"
-            log "  [✓] Hoàn tất đồng bộ ${vndk_name}"
-            VNDK_RESULT="${vndk_name}"
-            # Lấy số version từ vndk_name (vd: com.android.vndk.v31 -> 31)
+            log "  [✓] Hoàn tất đồng bộ: ${vndk_name}"
+            VNDK_RESULTS+=("${vndk_name}")
+            
             local vnum
-            vnum=$(echo "${vndk_name}" | grep -o -E '[0-9]+' | head -n 1 || echo 99)
-            [ -n "${vnum}" ] && VNDK_VERSION_NUM=${vnum}
+            vnum=$(echo "${vndk_name}" | grep -o -E '[0-9]+' | head -n 1 || echo "")
+            if [ -n "${vnum}" ]; then
+                VNDK_VERSIONS+=("${vnum}")
+                if [ "${vnum}" -lt "${VNDK_VERSION_NUM}" ]; then
+                    VNDK_VERSION_NUM="${vnum}"
+                fi
+            fi
         fi
     done
     if [ "${vndk_found}" != "true" ]; then
-        warn "  [!] Không tìm thấy thư mục com.android.vndk.v* trong ${STOCK_APEX}"
-        VNDK_RESULT="Không có trong Stock"
+        warn "  [!] Không tìm thấy bất kỳ gói com.android.vndk.v* nào trong ${STOCK_APEX}"
+        VNDK_RESULTS+=("None")
     fi
 else
     warn "  [!] Không tìm thấy thư mục Stock APEX tại ${STOCK_APEX}"
-    VNDK_RESULT="Thiếu thư mục Stock APEX"
+    VNDK_RESULTS+=("Missing_Stock_APEX")
 fi
 
 # 4.2 Copy Device Features & Display Config
@@ -357,14 +363,18 @@ log "    • VNDK Version phát hiện: ${VNDK_VERSION_NUM} (Yêu cầu: <= 32)"
 if [ "${HOS4_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; then
     log "  [>>>] Thỏa mãn điều kiện! Bắt đầu áp dụng MIO-KITCHEN Patchset..."
 
-    # 4.3.1 Cập nhật system_ext VINTF manifest khai báo thêm version VNDK cũ để tránh mismatch FCM
+    # 4.3.1 Cập nhật system_ext VINTF manifest khai báo đầy đủ các version VNDK để tránh mismatch FCM
     DONOR_SYS_EXT_VINTF=$(find "${WORKDIR}/donor/unpacked/system_ext" -type f -name "manifest.xml" 2>/dev/null | grep "etc/vintf/manifest.xml" | head -n 1)
     if [ -f "${DONOR_SYS_EXT_VINTF}" ]; then
-        if ! grep -q "<version>${VNDK_VERSION_NUM}</version>" "${DONOR_SYS_EXT_VINTF}"; then
-            log "  [+] Bổ sung <vendor-ndk><version>${VNDK_VERSION_NUM}</version></vendor-ndk> vào ${DONOR_SYS_EXT_VINTF}..."
-            sed -i "/<\/manifest>/i \    <vendor-ndk>\n        <version>${VNDK_VERSION_NUM}<\/version>\n    <\/vendor-ndk>" "${DONOR_SYS_EXT_VINTF}"
-            HOS4_PATCHES_APPLIED+=("VINTF_VNDK_${VNDK_VERSION_NUM}")
-        fi
+        for ver in "${VNDK_VERSIONS[@]}"; do
+            if [ "${ver}" -le 32 ]; then
+                if ! grep -q "<version>${ver}</version>" "${DONOR_SYS_EXT_VINTF}"; then
+                    log "  [+] Bổ sung <vendor-ndk><version>${ver}</version></vendor-ndk> vào ${DONOR_SYS_EXT_VINTF}..."
+                    sed -i "/<\/manifest>/i \    <vendor-ndk>\n        <version>${ver}<\/version>\n    <\/vendor-ndk>" "${DONOR_SYS_EXT_VINTF}"
+                    HOS4_PATCHES_APPLIED+=("VINTF_VNDK_${ver}")
+                fi
+            fi
+        done
     fi
 
     # 4.3.2 Cập nhật SELinux Policy: Gắn typepermissive bridge & AVC fix vào plat_sepolicy.cil
@@ -472,7 +482,7 @@ done
 
 mkdir -p "${HERE}/build_info"
 {
-    echo "VNDK: ${VNDK_RESULT} (v${VNDK_VERSION_NUM})"
+    echo "VNDK: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
     echo "HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
     echo "Features: ${FEATURES_COPIED[*]:-None}"
     echo "Display: ${DISPLAY_COPIED[*]:-None}"
@@ -481,7 +491,7 @@ mkdir -p "${HERE}/build_info"
 
 log "=========================================================="
 log "[✓] Tổng kết trạng thái chỉnh sửa ROM (Patch Summary):"
-log "    • VNDK APEX: ${VNDK_RESULT} (v${VNDK_VERSION_NUM})"
+log "    • VNDK APEX: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
 log "    • HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
 log "    • Device Features: ${FEATURES_COPIED[*]:-None}"
 log "    • Display Config: ${DISPLAY_COPIED[*]:-None}"
