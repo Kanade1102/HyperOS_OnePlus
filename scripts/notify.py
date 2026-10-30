@@ -29,16 +29,16 @@ STAGES = [
     ("success", "Hoàn tất"),
 ]
 STATUS = {
-    "start": ("BẮT ĐẦU", "KHỞI TẠO MÔI TRƯỜNG BUILD"),
-    "sync": ("ĐỒNG BỘ", "CÀI ĐẶT CÔNG CỤ"),
-    "download": ("TẢI ROM", "TẢI STOCK & DONOR ROM"),
-    "unpack": ("GIẢI NÉN", "UNPACK CÁC PHÂN VÙNG"),
-    "build": ("PATCH", "PATCH VNDK & FEATURES"),
-    "pack": ("ĐÓNG GÓI", "TẠO SUPER VÀ ROM ZIP"),
-    "upload": ("TẢI LÊN", "UPLOAD ROM LÊN CLOUD"),
-    "success": ("HOÀN TẤT", "PORT HYPEROS THÀNH CÔNG"),
-    "fail": ("THẤT BẠI", "BUILD GẶP LỖI"),
-    "cancelled": ("ĐÃ HỦY", "BUILD ĐÃ BỊ HỦY"),
+    "start": ("🚀 BẮT ĐẦU", "KHỞI TẠO MÔI TRƯỜNG BUILD"),
+    "sync": ("⚙️ ĐỒNG BỘ", "CÀI ĐẶT CÔNG CỤ BUILD"),
+    "download": ("📥 TẢI ROM", "TẢI STOCK & DONOR ROM"),
+    "unpack": ("📦 GIẢI NÉN", "UNPACK CÁC PHÂN VÙNG"),
+    "build": ("🔧 CHỈNH SỬA", "VÁ LỖI & ĐỒNG BỘ TÍNH NĂNG"),
+    "pack": ("🗜️ ĐÓNG GÓI", "TẠO SUPER VÀ ĐÓNG GÓI ROM ZIP"),
+    "upload": ("☁️ TẢI LÊN", "TẢI ROM LÊN DỊCH VỤ LƯU TRỮ"),
+    "success": ("✅ HOÀN TẤT", "PORT HYPEROS THÀNH CÔNG"),
+    "fail": ("❌ THẤT BẠI", "BUILD GẶP LỖI"),
+    "cancelled": ("⛔ ĐÃ HỦY", "BUILD ĐÃ BỊ HỦY"),
 }
 
 
@@ -69,19 +69,14 @@ def progress(status: str, previous: str) -> str:
     current = keys.index(marker) if marker in keys else -1
     result = []
     for index, (key, label) in enumerate(STAGES):
-        if index < current or status == "success":
-            mark = "✓"
+        if status == "success" or index < current:
+            mark = "🟢"
         elif index == current:
-            mark = "!" if status in {"fail", "cancelled"} else "●"
+            mark = "🔴" if status in {"fail", "cancelled"} else "🟡"
         else:
-            mark = "○"
+            mark = "⚪"
         result.append(f"{mark} {label}")
-    if status == "fail":
-        result.append("! Lỗi")
-    elif status == "cancelled":
-        result.append("! Đã hủy")
-    return " → ".join(result)
-
+    return "\n".join(result)
 
 def actions_url() -> str:
     server = os.getenv("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
@@ -133,53 +128,65 @@ def get_chat_id(token: str) -> str:
     return ""
 
 
+def format_rom_name(url: str) -> str:
+    if not url:
+        return "N/A"
+    name = url.split("?")[0].rstrip("/").split("/")[-1]
+    return name if name else url
+
+
 def message(status: str) -> str:
     previous = read("last_status.txt")
     if status not in FINAL:
         write("last_status.txt", status)
     marker, title = STATUS.get(status, (status.upper(), "CẬP NHẬT BUILD"))
     build_id = os.getenv("TELEGRAM_BUILD_ID") or os.getenv("GITHUB_RUN_NUMBER", "manual")
-    run_bits = [
-        f"#{os.getenv('GITHUB_RUN_NUMBER')}" if os.getenv("GITHUB_RUN_NUMBER") else "",
-        f"lần thử {os.getenv('GITHUB_RUN_ATTEMPT')}" if os.getenv("GITHUB_RUN_ATTEMPT") else "",
-        f"ID {os.getenv('GITHUB_RUN_ID')}" if os.getenv("GITHUB_RUN_ID") else "",
-    ]
+    build_target = os.getenv("BUILD_TARGET", "full").upper()
+    updated = time.strftime("%H:%M:%S", time.localtime())
+
     stages = [key for key, _ in STAGES]
-    reached = stages.index(previous) + 1 if previous in stages else 0
+    reached = stages.index(previous) + 1 if previous in stages else 1
     if status in stages:
         reached = max(reached, stages.index(status) + 1)
     if status == "success":
         reached = len(stages)
-    updated = time.strftime("%H:%M:%S", time.localtime())
+
     lines = [
-        f"<b>HyperOS Port for Xiaomi</b> — <b>{esc(title)}</b>",
-        f"• <b>Trạng thái:</b> <code>{esc(marker)}</code>"
-        f" · <b>Bước {reached}/{len(stages)}</b> · {esc(updated)}",
-        f"• <b>Mã build:</b> <code>{esc(build_id)}</code>",
-        f"• <b>Tiến trình:</b> {esc(progress(status, previous))}",
+        f"<b>📱 HYPEROS PORT FOR XIAOMI</b>",
+        f"━━━━━━━━━━━━━━━━━━",
+        f"• <b>Trạng thái:</b> <code>{esc(marker)}</code> ({reached}/{len(stages)})",
+        f"• <b>Giai đoạn:</b> <i>{esc(title)}</i>",
+        f"• <b>Chế độ build:</b> <code>{esc(build_target)} ROM</code>",
+        f"• <b>Mã Run ID:</b> <code>#{esc(build_id)}</code> · <i>{esc(updated)}</i>",
+        f"━━━━━━━━━━━━━━━━━━",
+        f"<b>📋 Tiến trình chi tiết:</b>",
+        f"{progress(status, previous)}",
+        f"━━━━━━━━━━━━━━━━━━",
     ]
-    if actions_url():
-        lines.append(f'• <b>GitHub Actions:</b> <a href="{esc(actions_url())}">Xem tại đây</a>')
+
     stock_url = os.getenv("STOCK_URL", "")
     donor_url = os.getenv("DONOR_URL", "")
-    if stock_url:
-        lines.append(f'• <b>Stock Xiaomi:</b> <a href="{esc(stock_url)}">Link</a>')
-    if donor_url:
-        lines.append(f'• <b>Donor HyperOS:</b> <a href="{esc(donor_url)}">Link</a>')
+    lines.append(f"• <b>Stock:</b> <a href=\"{esc(stock_url)}\">{esc(format_rom_name(stock_url))}</a>" if stock_url else "• <b>Stock:</b> <i>Chưa cấu hình</i>")
+    lines.append(f"• <b>Donor:</b> <a href=\"{esc(donor_url)}\">{esc(format_rom_name(donor_url))}</a>" if donor_url else "• <b>Donor:</b> <i>Chưa cấu hình</i>")
 
     unpacked_info = read("unpacked_partitions.txt")
     if unpacked_info:
-        lines.append(f"• <b>Phân vùng đã unpack:</b>\n<code>{esc(unpacked_info)}</code>")
+        lines.append(f"━━━━━━━━━━━━━━━━━━\n<b>📦 Phân vùng Unpack:</b>\n<code>{esc(unpacked_info)}</code>")
 
     patch_info = read("patch_status.txt")
     if patch_info:
-        lines.append(f"• <b>Trạng thái chỉnh sửa:</b>\n<code>{esc(patch_info)}</code>")
+        lines.append(f"━━━━━━━━━━━━━━━━━━\n<b>🔧 Chi tiết chỉnh sửa:</b>\n<code>{esc(patch_info)}</code>")
 
     output_url = read("output_url.txt")
     if output_url:
-        lines.append(f'• <b>Tải ROM:</b> <a href="{esc(output_url)}">Link Download</a>')
+        lines.append(f"━━━━━━━━━━━━━━━━━━\n🎉 <b>Link tải ROM:</b>\n👉 <a href=\"{esc(output_url)}\">{esc(output_url)}</a>")
+
+    if actions_url():
+        lines.append(f"🔗 <a href=\"{esc(actions_url())}\">Xem trực tiếp trên GitHub Actions</a>")
+
     if status == "fail":
-        lines.append(f"• <b>Lý do lỗi:</b> <code>{esc(reason_from_log())}</code>")
+        lines.append(f"━━━━━━━━━━━━━━━━━━\n⚠️ <b>Lỗi phát hiện:</b>\n<code>{esc(reason_from_log())}</code>\n<i>(File log chi tiết đã được bot gửi bên dưới)</i>")
+
     return "\n".join(lines)[:4000]
 
 def api(token: str, method: str, payload: dict[str, object]) -> dict:
@@ -223,23 +230,23 @@ def send_document(token: str, chat_id: str, file_path: Path, caption: str = "") 
 
 def final_alert(status: str) -> str:
     titles = {
-        "success": "✅ HYPEROS PORT HOÀN TẤT",
-        "fail": "❌ HYPEROS PORT THẤT BẠI",
-        "cancelled": "⛔ HYPEROS PORT ĐÃ HỦY",
+        "success": "🎉 PORT HYPEROS THÀNH CÔNG!",
+        "fail": "⚠️ BUILD HYPEROS THẤT BẠI!",
+        "cancelled": "⛔ BUILD ĐÃ BỊ HỦY!",
     }
     lines = [
         f"<b>{titles.get(status, status.upper())}</b>",
-        f"• <b>Mã build:</b> <code>{esc(os.getenv('GITHUB_RUN_NUMBER', 'manual'))}</code>",
+        f"• <b>Mã build:</b> <code>#{esc(os.getenv('GITHUB_RUN_NUMBER', 'manual'))}</code>",
     ]
-    unpacked_info = read("unpacked_partitions.txt")
-    if unpacked_info:
-        lines.append(f"• <b>Phân vùng đã unpack:</b>\n<code>{esc(unpacked_info)}</code>")
-    patch_info = read("patch_status.txt")
-    if patch_info:
-        lines.append(f"• <b>Trạng thái chỉnh sửa:</b>\n<code>{esc(patch_info)}</code>")
+    output_zip = read("output_zip.txt")
+    if output_zip:
+        lines.append(f"• <b>Tệp ROM:</b> <code>{esc(output_zip)}</code>")
     url = read("output_url.txt")
     if url:
-        lines.append(f'• <b>Link tải ROM:</b> <a href="{esc(url)}">Nhấn vào đây</a>')
+        lines.append(f"• <b>Link Google Drive:</b> <a href=\"{esc(url)}\">Tải ROM tại đây</a>")
+    if status == "fail":
+        lines.append(f"• <b>Lý do lỗi:</b> <code>{esc(reason_from_log())}</code>")
+        lines.append("<i>File log build_action.log được đính kèm ngay sau đây.</i>")
     return "\n".join(lines)
 
 def main() -> int:
