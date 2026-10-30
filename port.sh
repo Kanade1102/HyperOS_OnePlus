@@ -243,21 +243,21 @@ VNDK_VERSION_NUM=99
 FEATURES_COPIED=()
 DISPLAY_COPIED=()
 PERM_RESULT=()
-HOS4_DETECTED=false
+HOS4_DONOR_DETECTED=false
 HOS4_PATCHES_APPLIED=()
 
-# Phát hiện HyperOS 4 từ Donor ROM (Android 17 / SDK 37 / OS4.x)
-if [[ "${DONOR_URL}" =~ OS4\. ]] || [[ "${DONOR_URL}" =~ OS4_ ]]; then
-    HOS4_DETECTED=true
+# Tự động phát hiện HyperOS 4 từ DONOR ROM (Android 17 / SDK 37 / OS4.x)
+if [[ "${DONOR_URL}" =~ (OS4\.|OS4_|HyperOS4|hyperos4) ]]; then
+    HOS4_DONOR_DETECTED=true
 fi
 DONOR_BUILD_PROPS=$(find "${WORKDIR}/donor/unpacked" -type f -name "build.prop" 2>/dev/null)
 for bprop in ${DONOR_BUILD_PROPS}; do
     if grep -q -E "ro\.build\.version\.incremental=.*OS4\.|ro\.system\.build\.version\.sdk=37|ro\.build\.version\.sdk=37|ro\.system\.build\.version\.release=17|ro\.build\.version\.release=17" "${bprop}" 2>/dev/null; then
-        HOS4_DETECTED=true
+        HOS4_DONOR_DETECTED=true
         break
     fi
 done
-log "  [*] Nhận diện hệ điều hành Donor: HOS4_DETECTED=${HOS4_DETECTED}"
+log "  [*] Nhận diện hệ điều hành Donor: HOS4_DONOR_DETECTED=${HOS4_DONOR_DETECTED}"
 # 4.1 Copy VNDK APEX
 log "--- [4.1] Xử lý đồng bộ toàn bộ VNDK APEX (Full Versions) ---"
 STOCK_APEX=$(find "${WORKDIR}/stock/unpacked/system_ext" -type d -name "apex" 2>/dev/null | head -n 1)
@@ -369,13 +369,13 @@ for dcfg in displayconfig display_config; do
         log "  [✓] Đã sao chép display config sang ${DONOR_DISP_DIR}/"
     fi
 done
-# 4.3 Áp dụng Patch MIO-KITCHEN (Chỉ áp dụng khi là HyperOS 4 VÀ VNDK <= 32)
-log "--- [4.3] Kiểm tra điều kiện áp dụng Patch MIO-KITCHEN (HOS4 + VNDK <= 32) ---"
-log "    • HyperOS 4: ${HOS4_DETECTED}"
+# 4.3 Áp dụng Patch MIO-KITCHEN (Chỉ áp dụng khi DONOR là HyperOS 4 VÀ VNDK <= 32)
+log "--- [4.3] Kiểm tra điều kiện áp dụng Patch MIO-KITCHEN (Donor HyperOS 4 + VNDK <= 32) ---"
+log "    • Donor HyperOS 4: ${HOS4_DONOR_DETECTED}"
 log "    • VNDK Version phát hiện: ${VNDK_VERSION_NUM} (Yêu cầu: <= 32)"
 
-if [ "${HOS4_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; then
-    log "  [>>>] Thỏa mãn điều kiện! Bắt đầu áp dụng MIO-KITCHEN Patchset..."
+if [ "${HOS4_DONOR_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; then
+    log "  [>>>] Thỏa mãn điều kiện (Donor là HyperOS 4 & VNDK <= 32)! Bắt đầu áp dụng MIO-KITCHEN Patchset cho framework và vendor..."
 
     # 4.3.1 Cập nhật system_ext VINTF manifest khai báo đầy đủ các version VNDK để tránh mismatch FCM
     DONOR_SYS_EXT_VINTF=$(find "${WORKDIR}/donor/unpacked/system_ext" -type f -path "*/etc/vintf/manifest.xml" 2>/dev/null | head -n 1)
@@ -412,8 +412,7 @@ if [ "${HOS4_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; then
     # 4.3.3 Áp dụng Vendor Fixes từ vendor_changes_report (MIO-KITCHEN)
     STOCK_VENDOR_DIR="${WORKDIR}/stock/unpacked/vendor"
     if [ -d "${STOCK_VENDOR_DIR}" ]; then
-        log "  [+] Áp dụng Vendor Fixes từ MIO-KITCHEN (vendor_changes_report)..."
-        
+        log "  [+] Donor là HyperOS 4 -> Áp dụng Vendor Fixes từ MIO-KITCHEN (vendor_changes_report)..."
         # 1. Bật ClearKey CAS HAL service
         local cas_rc="${STOCK_VENDOR_DIR}/etc/init/android.hardware.cas@1.2-service.rc"
         if [ -f "${cas_rc}" ]; then
@@ -470,7 +469,7 @@ EOF
         log "  [✓] Hoàn tất áp dụng các bản vá Vendor."
     fi
 else
-    log "  [i] Bỏ qua MIO-KITCHEN Patchset (Không thỏa mãn đồng thời HyperOS 4 và VNDK <= 32)."
+    log "  [i] Bỏ qua MIO-KITCHEN Patchset (Không thỏa mãn: yêu cầu Donor phải là HyperOS 4 và VNDK <= 32)."
 fi
 
 # 4.4 Cập nhật phân quyền
@@ -547,9 +546,9 @@ repack_partition "system"
 repack_partition "system_ext"
 repack_partition "product"
 
-# Nếu có vá Vendor, repack lại vendor.img
-if [ "${HOS4_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ] && [ -d "${WORKDIR}/stock/unpacked/vendor" ]; then
-    log "Đóng gói lại vendor.img sau khi vá..."
+# Nếu Donor là HyperOS 4 và có vá Vendor, repack lại vendor.img
+if [ "${HOS4_DONOR_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ] && [ -d "${WORKDIR}/stock/unpacked/vendor" ]; then
+    log "Đóng gói lại vendor.img sau khi vá (Donor HyperOS 4)..."
     if [ "${FS_TYPE}" == "erofs" ]; then
         mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "--mount-point=/vendor" "${WORKDIR}/repacked/vendor.img" "${WORKDIR}/stock/unpacked/vendor" 2>/dev/null || \
         mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "${WORKDIR}/repacked/vendor.img" "${WORKDIR}/stock/unpacked/vendor" 2>/dev/null || \
