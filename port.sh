@@ -416,14 +416,6 @@ if [ "${HOS4_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; then
             HOS4_PATCHES_APPLIED+=("VENDOR_VSIM_RC")
         fi
 
-        # 5. Dừng early_pstore_log khi boot completed
-        local pstore_rc="${STOCK_VENDOR_DIR}/etc/init/early_pstore_log.rc"
-        if [ -f "${pstore_rc}" ]; then
-            if ! grep -q "stop vendor.early_pstore_log" "${pstore_rc}"; then
-                sed -i '/on property:sys.boot_completed=1/a \    stop vendor.early_pstore_log' "${pstore_rc}"
-                HOS4_PATCHES_APPLIED+=("VENDOR_PSTORE_RC")
-            fi
-        fi
 
         # 6. Tắt speculative fence trong display HAL để chống giật lag UI
         local disp_sh="${STOCK_VENDOR_DIR}/bin/init.qti.display_boot.sh"
