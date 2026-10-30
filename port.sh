@@ -35,6 +35,13 @@ log() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [INFO] $*" >&2; }
 warn() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [WARN] $*" >&2; }
 error() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [ERROR] $*" >&2; exit 1; }
 
+notify_stage() {
+    local stage="$1"
+    if [ -f "${HERE}/scripts/notify.py" ]; then
+        python3 "${HERE}/scripts/notify.py" "${stage}" >&2 || true
+    fi
+}
+
 [ -z "${STOCK_URL}" ] && error "Thiếu đường dẫn ROM Stock (--stock hoặc biến STOCK_URL)"
 [ -z "${DONOR_URL}" ] && error "Thiếu đường dẫn ROM Donor HyperOS (--donor/--hyperos hoặc biến DONOR_URL)"
 
@@ -42,7 +49,7 @@ error() { echo -e "\n[$(date +'%Y-%m-%d %H:%M:%S')] [ERROR] $*" >&2; exit 1; }
 # BƯỚC 1: TẢI ROM (DOWNLOAD)
 # ==============================================================================
 log "=== BƯỚC 1: TẢI ROM (STOCK & DONOR) ==="
-
+notify_stage "download"
 download_rom() {
     local url="$1"
     local dest="$2"
@@ -200,18 +207,38 @@ unpack_img() {
 }
 
 log "--- [3.1] Unpack Stock Partitions ---"
-unpack_img "${STOCK_EXT}/system_ext.img" "${WORKDIR}/stock/unpacked/system_ext"
-unpack_img "${STOCK_EXT}/product.img" "${WORKDIR}/stock/unpacked/product"
+UNPACKED_STOCK=()
+unpack_img "${STOCK_EXT}/system_ext.img" "${WORKDIR}/stock/unpacked/system_ext" && UNPACKED_STOCK+=("system_ext")
+unpack_img "${STOCK_EXT}/product.img" "${WORKDIR}/stock/unpacked/product" && UNPACKED_STOCK+=("product")
 
 log "--- [3.2] Unpack Donor Partitions ---"
-unpack_img "${WORKDIR}/donor/extracted/system.img" "${WORKDIR}/donor/unpacked/system"
-unpack_img "${WORKDIR}/donor/extracted/system_ext.img" "${WORKDIR}/donor/unpacked/system_ext"
-unpack_img "${WORKDIR}/donor/extracted/product.img" "${WORKDIR}/donor/unpacked/product"
+UNPACKED_DONOR=()
+unpack_img "${WORKDIR}/donor/extracted/system.img" "${WORKDIR}/donor/unpacked/system" && UNPACKED_DONOR+=("system")
+unpack_img "${WORKDIR}/donor/extracted/system_ext.img" "${WORKDIR}/donor/unpacked/system_ext" && UNPACKED_DONOR+=("system_ext")
+unpack_img "${WORKDIR}/donor/extracted/product.img" "${WORKDIR}/donor/unpacked/product" && UNPACKED_DONOR+=("product")
+
+mkdir -p "${HERE}/build_info"
+{
+    echo "Stock: ${UNPACKED_STOCK[*]:-None}"
+    echo "Donor: ${UNPACKED_DONOR[*]:-None}"
+} > "${HERE}/build_info/unpacked_partitions.txt"
+
+log "=========================================================="
+log "[✓] Tổng hợp phân vùng đã unpack thành công:"
+log "    • Stock: ${UNPACKED_STOCK[*]:-None}"
+log "    • Donor: ${UNPACKED_DONOR[*]:-None}"
+log "=========================================================="
+notify_stage "unpack"
 
 # ==============================================================================
 # BƯỚC 4: CHỈNH SỬA & VÁ LỖI (MODIFY & PATCH)
 # ==============================================================================
 log "=== BƯỚC 4: CHỈNH SỬA & VÁ LỖI (MODIFY & PATCH) ==="
+
+VNDK_RESULT="Không phát hiện"
+FEATURES_COPIED=()
+DISPLAY_COPIED=()
+PERM_RESULT=()
 
 # 4.1 Copy VNDK APEX
 log "--- [4.1] Xử lý đồng bộ VNDK APEX ---"
@@ -231,13 +258,16 @@ if [ -d "${STOCK_APEX}" ]; then
             log "      Sao chép: ${vndk_item} -> ${DONOR_APEX}/"
             cp -r -a "${vndk_item}" "${DONOR_APEX}/"
             log "  [✓] Hoàn tất đồng bộ ${vndk_name}"
+            VNDK_RESULT="${vndk_name}"
         fi
     done
     if [ "${vndk_found}" != "true" ]; then
         warn "  [!] Không tìm thấy thư mục com.android.vndk.v* trong ${STOCK_APEX}"
+        VNDK_RESULT="Không có trong Stock"
     fi
 else
     warn "  [!] Không tìm thấy thư mục Stock APEX tại ${STOCK_APEX}"
+    VNDK_RESULT="Thiếu thư mục Stock APEX"
 fi
 
 # 4.2 Copy Device Features & Display Config
@@ -249,8 +279,11 @@ if [ -d "${STOCK_PROD_ETC}/device_features" ]; then
     mkdir -p "${DONOR_PROD_ETC}/device_features"
     for feat in "${STOCK_PROD_ETC}/device_features/"*; do
         if [ -e "${feat}" ]; then
-            log "      -> Copy feature: $(basename "${feat}")"
+            local fname
+            fname=$(basename "${feat}")
+            log "      -> Copy feature: ${fname}"
             cp -r -f "${feat}" "${DONOR_PROD_ETC}/device_features/"
+            FEATURES_COPIED+=("${fname}")
         fi
     done
     log "  [✓] Đã sao chép device_features sang ${DONOR_PROD_ETC}/device_features/"
@@ -264,8 +297,11 @@ for dcfg in displayconfig display_config; do
         mkdir -p "${DONOR_PROD_ETC}/${dcfg}"
         for cfg in "${STOCK_PROD_ETC}/${dcfg}/"*; do
             if [ -e "${cfg}" ]; then
-                log "      -> Copy config: $(basename "${cfg}")"
+                local cname
+                cname=$(basename "${cfg}")
+                log "      -> Copy config: ${cname}"
                 cp -r -f "${cfg}" "${DONOR_PROD_ETC}/${dcfg}/"
+                DISPLAY_COPIED+=("${cname}")
             fi
         done
         log "  [✓] Đã sao chép ${dcfg} sang ${DONOR_PROD_ETC}/${dcfg}/"
@@ -287,15 +323,33 @@ for part in system system_ext product; do
             chmod -R 755 "${target_dir}/bin" 2>/dev/null || true
         fi
         log "  [✓] Hoàn tất phân quyền cho ${part}."
+        PERM_RESULT+=("${part}")
     else
         warn "  [!] Phân vùng ${part} không tồn tại tại ${target_dir}!"
     fi
 done
 
+mkdir -p "${HERE}/build_info"
+{
+    echo "VNDK: ${VNDK_RESULT}"
+    echo "Features: ${FEATURES_COPIED[*]:-None}"
+    echo "Display: ${DISPLAY_COPIED[*]:-None}"
+    echo "Permissions: ${PERM_RESULT[*]:-None} (755/644)"
+} > "${HERE}/build_info/patch_status.txt"
+
+log "=========================================================="
+log "[✓] Tổng kết trạng thái chỉnh sửa ROM (Patch Summary):"
+log "    • VNDK APEX: ${VNDK_RESULT}"
+log "    • Device Features: ${FEATURES_COPIED[*]:-None}"
+log "    • Display Config: ${DISPLAY_COPIED[*]:-None}"
+log "    • Permissions Fix: ${PERM_RESULT[*]:-None} (755/644)"
+log "=========================================================="
+notify_stage "build"
 # ==============================================================================
 # BƯỚC 5: ĐÓNG GÓI LẠI PHÂN VÙNG (REPACK PARTITIONS)
 # ==============================================================================
 log "=== BƯỚC 5: ĐÓNG GÓI LẠI PHÂN VÙNG (${FS_TYPE}) ==="
+notify_stage "pack"
 mkdir -p "${WORKDIR}/repacked"
 
 repack_partition() {
@@ -458,6 +512,7 @@ FINAL_ZIP="${OUTDIR}/${ZIP_NAME}"
 log "Đã tạo ROM flashable: ${FINAL_ZIP}"
 echo "${ZIP_NAME}" > "${HERE}/build_info/output_zip.txt"
 
+notify_stage "upload"
 # Upload
 DOWNLOAD_URL=""
 case "${UPLOAD_METHOD}" in

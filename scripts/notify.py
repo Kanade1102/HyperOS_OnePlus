@@ -166,13 +166,21 @@ def message(status: str) -> str:
         lines.append(f'• <b>Stock Xiaomi:</b> <a href="{esc(stock_url)}">Link</a>')
     if donor_url:
         lines.append(f'• <b>Donor HyperOS:</b> <a href="{esc(donor_url)}">Link</a>')
+
+    unpacked_info = read("unpacked_partitions.txt")
+    if unpacked_info:
+        lines.append(f"• <b>Phân vùng đã unpack:</b>\n<code>{esc(unpacked_info)}</code>")
+
+    patch_info = read("patch_status.txt")
+    if patch_info:
+        lines.append(f"• <b>Trạng thái chỉnh sửa:</b>\n<code>{esc(patch_info)}</code>")
+
     output_url = read("output_url.txt")
     if output_url:
         lines.append(f'• <b>Tải ROM:</b> <a href="{esc(output_url)}">Link Download</a>')
     if status == "fail":
         lines.append(f"• <b>Lý do lỗi:</b> <code>{esc(reason_from_log())}</code>")
     return "\n".join(lines)[:4000]
-
 
 def api(token: str, method: str, payload: dict[str, object]) -> dict:
     body = urllib.parse.urlencode(payload).encode()
@@ -223,11 +231,16 @@ def final_alert(status: str) -> str:
         f"<b>{titles.get(status, status.upper())}</b>",
         f"• <b>Mã build:</b> <code>{esc(os.getenv('GITHUB_RUN_NUMBER', 'manual'))}</code>",
     ]
+    unpacked_info = read("unpacked_partitions.txt")
+    if unpacked_info:
+        lines.append(f"• <b>Phân vùng đã unpack:</b>\n<code>{esc(unpacked_info)}</code>")
+    patch_info = read("patch_status.txt")
+    if patch_info:
+        lines.append(f"• <b>Trạng thái chỉnh sửa:</b>\n<code>{esc(patch_info)}</code>")
     url = read("output_url.txt")
     if url:
         lines.append(f'• <b>Link tải ROM:</b> <a href="{esc(url)}">Nhấn vào đây</a>')
     return "\n".join(lines)
-
 
 def main() -> int:
     cmd = sys.argv[1].lower() if len(sys.argv) > 1 else "start"
@@ -247,7 +260,7 @@ def main() -> int:
         return 0
 
     status = ALIASES.get(cmd, cmd)
-    message_id = os.getenv("TELEGRAM_MSG_ID", "")
+    message_id = os.getenv("TELEGRAM_MSG_ID", "") or read("message_id.txt")
     payload: dict[str, object] = {
         "chat_id": chat_id,
         "text": message(status),
@@ -259,14 +272,19 @@ def main() -> int:
         if message_id:
             try:
                 api(token, "editMessageText", {**payload, "message_id": message_id})
+                write("message_id.txt", message_id)
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")
                 if "message is not modified" not in detail.lower():
                     result = api(token, "sendMessage", payload)
-                    message_id = str(result.get("result", {}).get("message_id", ""))
+                    new_id = str(result.get("result", {}).get("message_id", ""))
+                    if new_id:
+                        write("message_id.txt", new_id)
         else:
             result = api(token, "sendMessage", payload)
-            message_id = str(result.get("result", {}).get("message_id", ""))
+            new_id = str(result.get("result", {}).get("message_id", ""))
+            if new_id:
+                write("message_id.txt", new_id)
 
         if status in FINAL:
             api(token, "sendMessage", {**payload, "text": final_alert(status)})
