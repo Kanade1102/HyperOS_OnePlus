@@ -241,6 +241,7 @@ VNDK_RESULTS=()
 VNDK_VERSIONS=()
 VNDK_VERSION_NUM=99
 FEATURES_COPIED=()
+CAMERA_COPIED="None"
 DISPLAY_COPIED=()
 PERM_RESULT=()
 HOS4_DONOR_DETECTED=false
@@ -369,8 +370,35 @@ for dcfg in displayconfig display_config; do
         log "  [✓] Đã sao chép display config sang ${DONOR_DISP_DIR}/"
     fi
 done
-# 4.3 Áp dụng Patch MIO-KITCHEN (Chỉ áp dụng khi DONOR là HyperOS 4 VÀ VNDK <= 32)
-log "--- [4.3] Kiểm tra điều kiện áp dụng Patch MIO-KITCHEN (Donor HyperOS 4 + VNDK <= 32) ---"
+
+# 4.3 Đồng bộ Camera từ Stock sang Donor (MiuiCamera / Camera)
+log "--- [4.3] Đồng bộ Camera từ Stock sang Donor ---"
+STOCK_CAM_DIR=$(find "${WORKDIR}/stock/unpacked" -type d \( -name "MiuiCamera" -o -name "Camera" \) 2>/dev/null | head -n 1)
+if [ -n "${STOCK_CAM_DIR}" ] && [ -d "${STOCK_CAM_DIR}" ]; then
+    local cam_name
+    cam_name=$(basename "${STOCK_CAM_DIR}")
+    DONOR_CAM_DIR=$(find "${WORKDIR}/donor/unpacked" -type d -name "${cam_name}" 2>/dev/null | head -n 1)
+    if [ -z "${DONOR_CAM_DIR}" ]; then
+        DONOR_PRIV_APP=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "priv-app" 2>/dev/null | head -n 1)
+        [ -z "${DONOR_PRIV_APP}" ] && DONOR_PRIV_APP=$(find "${WORKDIR}/donor/unpacked/system" -type d -name "priv-app" 2>/dev/null | head -n 1)
+        [ -n "${DONOR_PRIV_APP}" ] && DONOR_CAM_DIR="${DONOR_PRIV_APP}/${cam_name}"
+    fi
+    if [ -n "${DONOR_CAM_DIR}" ]; then
+        log "  [+] Đồng bộ Camera (${STOCK_CAM_DIR} -> ${DONOR_CAM_DIR})..."
+        rm -rf "${DONOR_CAM_DIR}"
+        mkdir -p "${DONOR_CAM_DIR}"
+        cp -r -a "${STOCK_CAM_DIR}/"* "${DONOR_CAM_DIR}/" 2>/dev/null || true
+        log "  [✓] Hoàn tất đồng bộ Camera từ Stock: ${cam_name}"
+        CAMERA_COPIED="${cam_name}"
+    else
+        warn "  [!] Không xác định được thư mục đích cho Camera trong Donor!"
+    fi
+else
+    warn "  [!] Không tìm thấy thư mục Camera/MiuiCamera trong Stock!"
+fi
+
+# 4.4 Áp dụng Patch MIO-KITCHEN (Chỉ áp dụng khi DONOR là HyperOS 4 VÀ VNDK <= 32)
+log "--- [4.4] Kiểm tra điều kiện áp dụng Patch MIO-KITCHEN (Donor HyperOS 4 + VNDK <= 32) ---"
 log "    • Donor HyperOS 4: ${HOS4_DONOR_DETECTED}"
 log "    • VNDK Version phát hiện: ${VNDK_VERSION_NUM} (Yêu cầu: <= 32)"
 
@@ -472,8 +500,8 @@ else
     log "  [i] Bỏ qua MIO-KITCHEN Patchset (Không thỏa mãn: yêu cầu Donor phải là HyperOS 4 và VNDK <= 32)."
 fi
 
-# 4.4 Cập nhật phân quyền
-log "--- [4.4] Cập nhật phân quyền file hệ thống (Permissions Fix) ---"
+# 4.5 Cập nhật phân quyền
+log "--- [4.5] Cập nhật phân quyền file hệ thống (Permissions Fix) ---"
 for part in system system_ext product; do
     target_dir="${WORKDIR}/donor/unpacked/${part}"
     if [ -d "${target_dir}" ]; then
@@ -497,6 +525,7 @@ mkdir -p "${HERE}/build_info"
 {
     echo "VNDK: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
     echo "HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
+    echo "Camera: ${CAMERA_COPIED}"
     echo "Features: ${FEATURES_COPIED[*]:-None}"
     echo "Display: ${DISPLAY_COPIED[*]:-None}"
     echo "Permissions: ${PERM_RESULT[*]:-None} (755/644)"
@@ -506,6 +535,7 @@ log "=========================================================="
 log "[✓] Tổng kết trạng thái chỉnh sửa ROM (Patch Summary):"
 log "    • VNDK APEX: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
 log "    • HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
+log "    • Camera: ${CAMERA_COPIED}"
 log "    • Device Features: ${FEATURES_COPIED[*]:-None}"
 log "    • Display Config: ${DISPLAY_COPIED[*]:-None}"
 log "    • Permissions Fix: ${PERM_RESULT[*]:-None} (755/644)"
