@@ -105,7 +105,8 @@ extract_rom_images() {
     log "Trích xuất $(basename "${file}") (${parts})..."
 
     if command -v payload-dumper-go >/dev/null 2>&1; then
-        payload-dumper-go -o "${target_dir}" -p "${parts}" "${file}" >&2 || true
+        # Lọc ký tự điều khiển con trỏ/xóa dòng (\r, ANSI escapes) tránh sinh hàng chục nghìn dòng trống trong log GitHub Actions
+        payload-dumper-go -o "${target_dir}" -p "${parts}" "${file}" 2>&1 | tr '\r' '\n' | grep -v -E '^(\.\.\.|…|\s*)$' >&2 || true
     fi
 
     # Kiểm tra nếu chưa trích xuất được (ví dụ fastboot rom)
@@ -124,7 +125,7 @@ extract_rom_images() {
         payload_file=$(find "${tmp_extract}" -name "payload.bin" | head -n 1)
 
         if [ -n "${payload_file}" ] && [ -f "${payload_file}" ]; then
-            payload-dumper-go -o "${target_dir}" -p "${parts}" "${payload_file}" >&2 || true
+            payload-dumper-go -o "${target_dir}" -p "${parts}" "${payload_file}" 2>&1 | tr '\r' '\n' | grep -v -E '^(\.\.\.|…|\s*)$' >&2 || true
         else
             find "${tmp_extract}" -type f -name "*.img" -exec mv {} "${target_dir}/" \; 2>/dev/null || true
         fi
@@ -385,8 +386,9 @@ repack_partition() {
 
     log "Đóng gói ${part}.img..."
     if [ "${FS_TYPE}" == "erofs" ]; then
-        mkfs.erofs -zlz4hc,0 -T 1230768000 "--mount-point=/${part}" "${out_img}" "${src_dir}" 2>/dev/null || \
-        mkfs.erofs -zlz4hc,0 -T 1230768000 "${out_img}" "${src_dir}"
+        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "--mount-point=/${part}" "${out_img}" "${src_dir}" 2>/dev/null || \
+        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "${out_img}" "${src_dir}" 2>/dev/null || \
+        mkfs.erofs -zlz4hc,0 -T 1230768000 "--mount-point=/${part}" "${out_img}" "${src_dir}"
     else
         local dir_size
         dir_size=$(du -sb "${src_dir}" | cut -f1)
