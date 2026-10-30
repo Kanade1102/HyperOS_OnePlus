@@ -748,11 +748,55 @@ fi
 # ==============================================================================
 log "=== BƯỚC 7: ĐÓNG GÓI ROM VÀ UPLOAD ==="
 
-if [ "${BUILD_TARGET}" = "dsu" ]; then
-    ZIP_NAME="HyperOS_Port_DSU_Xiaomi_$(date +'%Y%m%d_%H%M%S').zip"
+# Tự động nhận diện thiết bị Stock & Donor từ URL hoặc build.prop
+detect_codename() {
+    local url="$1"
+    local prop_dir="$2"
+    local default_name="$3"
+
+    local prop_dev
+    prop_dev=$(grep -h -E "^ro\.(product\.(vendor|system|product)\.device|vendor\.product\.device)=" "${prop_dir}"/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
+    if [ -n "${prop_dev}" ]; then
+        echo "${prop_dev}" | tr '[:upper:]' '[:lower:]'
+        return
+    fi
+
+    local fn
+    fn=$(basename "${url%%\?*}")
+    local url_dev
+    url_dev=$(echo "${fn}" | sed -n -E 's/([a-zA-Z0-9]+)_(eea_global|global|in_global|ru_global|id_global|tr_global|tw_global|cn|user).*/\1/p')
+    [ -z "${url_dev}" ] && url_dev=$(echo "${fn}" | sed -n -E 's/miui_([a-zA-Z0-9]+)_.*/\1/p')
+    if [ -n "${url_dev}" ]; then
+        echo "${url_dev}" | tr '[:upper:]' '[:lower:]'
+        return
+    fi
+
+    echo "${default_name}"
+}
+
+STOCK_DEVICE=$(detect_codename "${STOCK_URL}" "${WORKDIR}/stock/unpacked" "stock")
+DONOR_DEVICE=$(detect_codename "${DONOR_URL}" "${WORKDIR}/donor/unpacked" "donor")
+
+# Nhận diện version HyperOS của Donor (OS1, OS2, OS3, OS4...)
+HOS_VER="HyperOS"
+if [ "${HOS4_DONOR_DETECTED}" = "true" ]; then
+    HOS_VER="HyperOS4"
 else
-    ZIP_NAME="HyperOS_Port_Xiaomi_$(date +'%Y%m%d_%H%M%S').zip"
+    DONOR_INCREMENTAL=$(grep -h -E "^ro\.build\.version\.incremental=" "${WORKDIR}/donor/unpacked"/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 || echo "${DONOR_URL}")
+    VER_NUM=$(echo "${DONOR_INCREMENTAL}" | grep -o -E 'OS[0-9]+' | head -n 1 | tr -d 'OS' || echo "")
+    if [ -n "${VER_NUM}" ]; then
+        HOS_VER="HyperOS${VER_NUM}"
+    else
+        HOS_VER="HyperOS"
+    fi
 fi
+
+if [ "${BUILD_TARGET}" = "dsu" ]; then
+    ZIP_NAME="${HOS_VER}DSU_${STOCK_DEVICE}_${DONOR_DEVICE}.zip"
+else
+    ZIP_NAME="${HOS_VER}_${STOCK_DEVICE}_${DONOR_DEVICE}.zip"
+fi
+log "Định danh file ROM: ${ZIP_NAME} (Stock: ${STOCK_DEVICE}, Donor: ${DONOR_DEVICE})"
 cd "${PKG_DIR}"
 7z a -tzip -mx=4 "${OUTDIR}/${ZIP_NAME}" ./* >&2
 cd "${HERE}"
