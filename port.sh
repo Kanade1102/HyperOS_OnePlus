@@ -235,6 +235,8 @@ notify_stage "unpack"
 # ==============================================================================
 log "=== BƯỚC 4: CHỈNH SỬA & VÁ LỖI (MODIFY & PATCH) ==="
 
+modify_and_patch() {
+
 VNDK_RESULT="Không phát hiện"
 FEATURES_COPIED=()
 DISPLAY_COPIED=()
@@ -364,7 +366,9 @@ log "    • Device Features: ${FEATURES_COPIED[*]:-None}"
 log "    • Display Config: ${DISPLAY_COPIED[*]:-None}"
 log "    • Permissions Fix: ${PERM_RESULT[*]:-None} (755/644)"
 log "=========================================================="
-notify_stage "build"
+    notify_stage "build"
+}
+modify_and_patch
 # ==============================================================================
 # BƯỚC 5: ĐÓNG GÓI LẠI PHÂN VÙNG (REPACK PARTITIONS)
 # ==============================================================================
