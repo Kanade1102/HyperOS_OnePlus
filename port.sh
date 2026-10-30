@@ -242,9 +242,14 @@ PERM_RESULT=()
 
 # 4.1 Copy VNDK APEX
 log "--- [4.1] Xử lý đồng bộ VNDK APEX ---"
-STOCK_APEX="${WORKDIR}/stock/unpacked/system_ext/apex"
-DONOR_APEX="${WORKDIR}/donor/unpacked/system_ext/apex"
-if [ -d "${STOCK_APEX}" ]; then
+STOCK_APEX=$(find "${WORKDIR}/stock/unpacked/system_ext" -type d -name "apex" 2>/dev/null | head -n 1)
+[ -z "${STOCK_APEX}" ] && STOCK_APEX=$(find "${WORKDIR}/stock" -type d -name "apex" 2>/dev/null | head -n 1)
+
+DONOR_APEX=$(find "${WORKDIR}/donor/unpacked/system_ext" -type d -name "apex" 2>/dev/null | head -n 1)
+[ -z "${DONOR_APEX}" ] && DONOR_APEX="${WORKDIR}/donor/unpacked/system_ext/system_ext/apex"
+[ ! -d "${DONOR_APEX}" ] && DONOR_APEX="${WORKDIR}/donor/unpacked/system_ext/apex"
+
+if [ -n "${STOCK_APEX}" ] && [ -d "${STOCK_APEX}" ]; then
     mkdir -p "${DONOR_APEX}"
     local vndk_found=false
     for vndk_item in "${STOCK_APEX}"/com.android.vndk.v*; do
@@ -272,42 +277,57 @@ fi
 
 # 4.2 Copy Device Features & Display Config
 log "--- [4.2] Đồng bộ Device Features & Display Config ---"
-STOCK_PROD_ETC="${WORKDIR}/stock/unpacked/product/etc"
-DONOR_PROD_ETC="${WORKDIR}/donor/unpacked/product/etc"
-if [ -d "${STOCK_PROD_ETC}/device_features" ]; then
-    log "  [+] Đồng bộ device_features:"
-    mkdir -p "${DONOR_PROD_ETC}/device_features"
-    for feat in "${STOCK_PROD_ETC}/device_features/"*; do
+STOCK_FEAT_DIR=$(find "${WORKDIR}/stock/unpacked/product" -type d -name "device_features" 2>/dev/null | head -n 1)
+[ -z "${STOCK_FEAT_DIR}" ] && STOCK_FEAT_DIR=$(find "${WORKDIR}/stock" -type d -name "device_features" 2>/dev/null | head -n 1)
+
+DONOR_FEAT_DIR=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "device_features" 2>/dev/null | head -n 1)
+if [ -z "${DONOR_FEAT_DIR}" ]; then
+    DONOR_PROD_ETC=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "etc" 2>/dev/null | head -n 1)
+    [ -n "${DONOR_PROD_ETC}" ] && DONOR_FEAT_DIR="${DONOR_PROD_ETC}/device_features"
+fi
+
+if [ -n "${STOCK_FEAT_DIR}" ] && [ -d "${STOCK_FEAT_DIR}" ] && [ -n "${DONOR_FEAT_DIR}" ]; then
+    log "  [+] Đồng bộ device_features (${STOCK_FEAT_DIR} -> ${DONOR_FEAT_DIR}):"
+    mkdir -p "${DONOR_FEAT_DIR}"
+    for feat in "${STOCK_FEAT_DIR}"/*; do
         if [ -e "${feat}" ]; then
             local fname
             fname=$(basename "${feat}")
             log "      -> Copy feature: ${fname}"
-            cp -r -f "${feat}" "${DONOR_PROD_ETC}/device_features/"
+            cp -r -f "${feat}" "${DONOR_FEAT_DIR}/"
             FEATURES_COPIED+=("${fname}")
         fi
     done
-    log "  [✓] Đã sao chép device_features sang ${DONOR_PROD_ETC}/device_features/"
+    log "  [✓] Đã sao chép ${#FEATURES_COPIED[@]} file device_features sang ${DONOR_FEAT_DIR}/"
 else
-    warn "  [!] Không tìm thấy ${STOCK_PROD_ETC}/device_features"
+    warn "  [!] Không tìm thấy device_features (Stock: ${STOCK_FEAT_DIR}, Donor: ${DONOR_FEAT_DIR})"
 fi
 
 for dcfg in displayconfig display_config; do
-    if [ -d "${STOCK_PROD_ETC}/${dcfg}" ]; then
-        log "  [+] Đồng bộ ${dcfg}:"
-        mkdir -p "${DONOR_PROD_ETC}/${dcfg}"
-        for cfg in "${STOCK_PROD_ETC}/${dcfg}/"*; do
+    STOCK_DISP_DIR=$(find "${WORKDIR}/stock/unpacked/product" -type d -name "${dcfg}" 2>/dev/null | head -n 1)
+    [ -z "${STOCK_DISP_DIR}" ] && STOCK_DISP_DIR=$(find "${WORKDIR}/stock" -type d -name "${dcfg}" 2>/dev/null | head -n 1)
+
+    DONOR_DISP_DIR=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "${dcfg}" 2>/dev/null | head -n 1)
+    if [ -z "${DONOR_DISP_DIR}" ]; then
+        DONOR_PROD_ETC=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "etc" 2>/dev/null | head -n 1)
+        [ -n "${DONOR_PROD_ETC}" ] && DONOR_DISP_DIR="${DONOR_PROD_ETC}/${dcfg}"
+    fi
+
+    if [ -n "${STOCK_DISP_DIR}" ] && [ -d "${STOCK_DISP_DIR}" ] && [ -n "${DONOR_DISP_DIR}" ]; then
+        log "  [+] Đồng bộ ${dcfg} (${STOCK_DISP_DIR} -> ${DONOR_DISP_DIR}):"
+        mkdir -p "${DONOR_DISP_DIR}"
+        for cfg in "${STOCK_DISP_DIR}"/*; do
             if [ -e "${cfg}" ]; then
                 local cname
                 cname=$(basename "${cfg}")
                 log "      -> Copy config: ${cname}"
-                cp -r -f "${cfg}" "${DONOR_PROD_ETC}/${dcfg}/"
+                cp -r -f "${cfg}" "${DONOR_DISP_DIR}/"
                 DISPLAY_COPIED+=("${cname}")
             fi
         done
-        log "  [✓] Đã sao chép ${dcfg} sang ${DONOR_PROD_ETC}/${dcfg}/"
+        log "  [✓] Đã sao chép display config sang ${DONOR_DISP_DIR}/"
     fi
 done
-
 # 4.3 Cập nhật phân quyền
 log "--- [4.3] Cập nhật phân quyền file hệ thống (Permissions Fix) ---"
 for part in system system_ext product; do
