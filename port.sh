@@ -548,39 +548,89 @@ fi
 # Dọn dẹp thư mục unpack để tiết kiệm dung lượng
 rm -rf "${WORKDIR}/donor/unpacked" "${WORKDIR}/stock/unpacked" 2>/dev/null || true
 # ==============================================================================
-# BƯỚC 6: ĐÓNG GÓI SUPER IMAGE (REPACK SUPER)
+# BƯỚC 6: ĐÓNG GÓI HÌNH ẢNH (REPACK SUPER HOẶC XUẤT PHÂN VÙNG DSU)
 # ==============================================================================
-log "=== BƯỚC 6: ĐÓNG GÓI SUPER IMAGE (LPMAKE) ==="
-
-PART_ARGS=()
-LP_GROUP_SIZE=0
-
-add_partition_to_super() {
-    local name="$1"
-    local path="$2"
-
-    if [ -f "${path}" ]; then
-        local psize
-        psize=$(stat -c%s "${path}")
-        PART_ARGS+=(--partition "${name}:none:${psize}:${SUPER_GROUP}")
-        PART_ARGS+=(--image "${name}=${path}")
-        LP_GROUP_SIZE=$(( LP_GROUP_SIZE + psize ))
-        log "Thêm vào super: ${name} (${psize} bytes)"
-    else
-        warn "Không tìm thấy file ${path}, bỏ qua ${name}."
-    fi
-}
+PKG_DIR="${WORKDIR}/package"
+mkdir -p "${PKG_DIR}"
 
 if [ "${BUILD_TARGET}" = "dsu" ]; then
-    log "=== CHẾ ĐỘ BUILD DSU ROM ==="
-    log "Chỉ đóng gói 5 phân vùng: system, system_ext, product (donor modified) + vendor, odm (stock)"
-    add_partition_to_super "system" "${WORKDIR}/repacked/system.img"
-    add_partition_to_super "system_ext" "${WORKDIR}/repacked/system_ext.img"
-    add_partition_to_super "product" "${WORKDIR}/repacked/product.img"
-    add_partition_to_super "vendor" "${STOCK_EXT}/vendor.img"
-    add_partition_to_super "odm" "${STOCK_EXT}/odm.img"
+    log "=== BƯỚC 6: CHẾ ĐỘ DSU ROM (BỎ QUA REPACK SUPER) ==="
+    log "Thu thập 5 phân vùng .img độc lập: system, system_ext, product (donor) + vendor, odm (stock)..."
+
+    mv "${WORKDIR}/repacked/system.img" "${PKG_DIR}/system.img"
+    mv "${WORKDIR}/repacked/system_ext.img" "${PKG_DIR}/system_ext.img"
+    mv "${WORKDIR}/repacked/product.img" "${PKG_DIR}/product.img"
+    cp "${STOCK_EXT}/vendor.img" "${PKG_DIR}/vendor.img"
+    if [ -f "${STOCK_EXT}/odm.img" ]; then
+        cp "${STOCK_EXT}/odm.img" "${PKG_DIR}/odm.img"
+    else
+        warn "Không tìm thấy odm.img trong Stock!"
+    fi
+
+    rm -rf "${WORKDIR}/repacked" 2>/dev/null || true
+
+    # Script flash fastbootd cho DSU ROM
+    cat << 'EOF' > "${PKG_DIR}/flash_dsu.sh"
+#!/usr/bin/env bash
+set -e
+echo "=========================================="
+echo "   Flashing Ported HyperOS DSU Partitions "
+echo "=========================================="
+echo "Chuyển sang fastbootd..."
+fastboot reboot fastboot
+sleep 3
+fastboot flash system system.img
+fastboot flash system_ext system_ext.img
+fastboot flash product product.img
+fastboot flash vendor vendor.img
+if [ -f odm.img ]; then
+    fastboot flash odm odm.img
+fi
+fastboot reboot
+echo "Flash hoàn tất! Thiết bị đang khởi động lại."
+EOF
+    chmod +x "${PKG_DIR}/flash_dsu.sh"
+
+    cat << 'EOF' > "${PKG_DIR}/flash_dsu.bat"
+@echo off
+echo ==========================================
+echo    Flashing Ported HyperOS DSU Partitions
+echo ==========================================
+echo Chuyen sang fastbootd...
+fastboot reboot fastboot
+timeout /t 5
+fastboot flash system system.img
+fastboot flash system_ext system_ext.img
+fastboot flash product product.img
+fastboot flash vendor vendor.img
+if exist odm.img fastboot flash odm odm.img
+fastboot reboot
+echo Flash hoan tat! Thiet bi dang khoi dong lai.
+pause
+EOF
+
 else
-    log "=== CHẾ ĐỘ BUILD FULL ROM ==="
+    log "=== BƯỚC 6: ĐÓNG GÓI SUPER IMAGE (LPMAKE) CHO FULL ROM ==="
+
+    PART_ARGS=()
+    LP_GROUP_SIZE=0
+
+    add_partition_to_super() {
+        local name="$1"
+        local path="$2"
+
+        if [ -f "${path}" ]; then
+            local psize
+            psize=$(stat -c%s "${path}")
+            PART_ARGS+=(--partition "${name}:none:${psize}:${SUPER_GROUP}")
+            PART_ARGS+=(--image "${name}=${path}")
+            LP_GROUP_SIZE=$(( LP_GROUP_SIZE + psize ))
+            log "Thêm vào super: ${name} (${psize} bytes)"
+        else
+            warn "Không tìm thấy file ${path}, bỏ qua ${name}."
+        fi
+    }
+
     add_partition_to_super "system" "${WORKDIR}/repacked/system.img"
     add_partition_to_super "system_ext" "${WORKDIR}/repacked/system_ext.img"
     add_partition_to_super "product" "${WORKDIR}/repacked/product.img"
@@ -589,45 +639,36 @@ else
     add_partition_to_super "system_dlkm" "${STOCK_EXT}/system_dlkm.img"
     add_partition_to_super "mi_ext" "${STOCK_EXT}/mi_ext.img"
     add_partition_to_super "odm" "${STOCK_EXT}/odm.img"
-fi
 
-if [ "${SUPER_SIZE}" -lt "${LP_GROUP_SIZE}" ]; then
-    SUPER_SIZE=$(( LP_GROUP_SIZE + 64 * 1024 * 1024 ))
-    log "Tự động tăng SUPER_SIZE: ${SUPER_SIZE} bytes"
-fi
-SUPER_IMG="${WORKDIR}/super.img"
-LPMAKE_BIN="$(command -v lpmake || echo "${HERE}/bin/Linux/x86_64/lpmake")"
-[ -x "${LPMAKE_BIN}" ] || chmod +x "${LPMAKE_BIN}" 2>/dev/null || true
-log "Sử dụng lpmake: ${LPMAKE_BIN}"
-"${LPMAKE_BIN}" \
-    --metadata-size 65536 \
-    --super-name super \
-    --metadata-slots 2 \
-    --device "super:${SUPER_SIZE}" \
-    --group "${SUPER_GROUP}:${LP_GROUP_SIZE}" \
-    "${PART_ARGS[@]}" \
-    --sparse \
-    --output "${SUPER_IMG}"
-log "Nén super.img bằng zstandard..."
-zstd --rm -12 "${SUPER_IMG}" -o "${WORKDIR}/super.zst"
+    if [ "${SUPER_SIZE}" -lt "${LP_GROUP_SIZE}" ]; then
+        SUPER_SIZE=$(( LP_GROUP_SIZE + 64 * 1024 * 1024 ))
+        log "Tự động tăng SUPER_SIZE: ${SUPER_SIZE} bytes"
+    fi
+    SUPER_IMG="${WORKDIR}/super.img"
+    LPMAKE_BIN="$(command -v lpmake || echo "${HERE}/bin/Linux/x86_64/lpmake")"
+    [ -x "${LPMAKE_BIN}" ] || chmod +x "${LPMAKE_BIN}" 2>/dev/null || true
+    log "Sử dụng lpmake: ${LPMAKE_BIN}"
+    "${LPMAKE_BIN}" \
+        --metadata-size 65536 \
+        --super-name super \
+        --metadata-slots 2 \
+        --device "super:${SUPER_SIZE}" \
+        --group "${SUPER_GROUP}:${LP_GROUP_SIZE}" \
+        "${PART_ARGS[@]}" \
+        --sparse \
+        --output "${SUPER_IMG}"
+    log "Nén super.img bằng zstandard..."
+    zstd --rm -12 "${SUPER_IMG}" -o "${WORKDIR}/super.zst"
 
-# Dọn dẹp partition img sau khi đã vào super
-rm -rf "${WORKDIR}/repacked" 2>/dev/null || true
+    rm -rf "${WORKDIR}/repacked" 2>/dev/null || true
 
-# ==============================================================================
-# BƯỚC 7: ĐÓNG GÓI ROM HOÀN CHỈNH & TẢI LÊN (PACKAGE & UPLOAD)
-# ==============================================================================
-log "=== BƯỚC 7: ĐÓNG GÓI ROM VÀ UPLOAD ==="
+    mkdir -p "${PKG_DIR}/images"
+    mv "${WORKDIR}/super.zst" "${PKG_DIR}/images/"
+    if [ -d "${STOCK_FW}" ]; then
+        cp -r "${STOCK_FW}/"* "${PKG_DIR}/images/" 2>/dev/null || true
+    fi
 
-PKG_DIR="${WORKDIR}/package"
-mkdir -p "${PKG_DIR}/images"
-
-mv "${WORKDIR}/super.zst" "${PKG_DIR}/images/"
-if [ -d "${STOCK_FW}" ]; then
-    cp -r "${STOCK_FW}/"* "${PKG_DIR}/images/" 2>/dev/null || true
-fi
-
-cat << 'EOF' > "${PKG_DIR}/flash_all.sh"
+    cat << 'EOF' > "${PKG_DIR}/flash_all.sh"
 #!/usr/bin/env bash
 set -e
 echo "=========================================="
@@ -652,9 +693,9 @@ fastboot flash super images/super.img
 fastboot reboot
 echo "Flash hoàn tất! Thiết bị đang khởi động lại."
 EOF
-chmod +x "${PKG_DIR}/flash_all.sh"
+    chmod +x "${PKG_DIR}/flash_all.sh"
 
-cat << 'EOF' > "${PKG_DIR}/flash_all.bat"
+    cat << 'EOF' > "${PKG_DIR}/flash_all.bat"
 @echo off
 echo ==========================================
 echo    Flashing Ported HyperOS for Xiaomi     
@@ -679,6 +720,13 @@ fastboot reboot
 echo Flash hoan tat! Thiet bi dang khoi dong lai.
 pause
 EOF
+
+fi
+
+# ==============================================================================
+# BƯỚC 7: ĐÓNG GÓI ROM HOÀN CHỈNH & TẢI LÊN (PACKAGE & UPLOAD)
+# ==============================================================================
+log "=== BƯỚC 7: ĐÓNG GÓI ROM VÀ UPLOAD ==="
 
 if [ "${BUILD_TARGET}" = "dsu" ]; then
     ZIP_NAME="HyperOS_Port_DSU_Xiaomi_$(date +'%Y%m%d_%H%M%S').zip"
