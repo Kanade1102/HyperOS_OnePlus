@@ -211,7 +211,7 @@ log "--- [3.1] Unpack Stock Partitions ---"
 UNPACKED_STOCK=()
 unpack_img "${STOCK_EXT}/system_ext.img" "${WORKDIR}/stock/unpacked/system_ext" && UNPACKED_STOCK+=("system_ext")
 unpack_img "${STOCK_EXT}/product.img" "${WORKDIR}/stock/unpacked/product" && UNPACKED_STOCK+=("product")
-
+unpack_img "${STOCK_EXT}/vendor.img" "${WORKDIR}/stock/unpacked/vendor" && UNPACKED_STOCK+=("vendor")
 log "--- [3.2] Unpack Donor Partitions ---"
 UNPACKED_DONOR=()
 unpack_img "${WORKDIR}/donor/extracted/system.img" "${WORKDIR}/donor/unpacked/system" && UNPACKED_DONOR+=("system")
@@ -382,6 +382,75 @@ if [ "${HOS4_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; then
             HOS4_PATCHES_APPLIED+=("SELINUX_PERMISSIVE_BRIDGE")
         fi
     fi
+
+    # 4.3.3 Áp dụng Vendor Fixes từ vendor_changes_report (MIO-KITCHEN)
+    STOCK_VENDOR_DIR="${WORKDIR}/stock/unpacked/vendor"
+    if [ -d "${STOCK_VENDOR_DIR}" ]; then
+        log "  [+] Áp dụng Vendor Fixes từ MIO-KITCHEN (vendor_changes_report)..."
+        
+        # 1. Bật ClearKey CAS HAL service
+        local cas_rc="${STOCK_VENDOR_DIR}/etc/init/android.hardware.cas@1.2-service.rc"
+        if [ -f "${cas_rc}" ]; then
+            sed -i 's/^#[[:space:]]*service vendor\.cas/service vendor.cas/' "${cas_rc}"
+            HOS4_PATCHES_APPLIED+=("VENDOR_CAS_RC")
+        fi
+
+        # 2. Bật OMX Codec service
+        local omx_rc="${STOCK_VENDOR_DIR}/etc/init/android.hardware.media.omx@1.0-service.rc"
+        if [ -f "${omx_rc}" ]; then
+            sed -i 's/^#[[:space:]]*service vendor\.media\.omx/service vendor.media.omx/' "${omx_rc}"
+            HOS4_PATCHES_APPLIED+=("VENDOR_OMX_RC")
+        fi
+
+        # 3. Bật Dolby Codec2 media service
+        local dolby_rc="${STOCK_VENDOR_DIR}/etc/init/vendor.dolby.media.c2@1.0-service.rc"
+        if [ -f "${dolby_rc}" ]; then
+            sed -i 's/^#[[:space:]]*service dolbycodec2/service dolbycodec2/' "${dolby_rc}"
+            HOS4_PATCHES_APPLIED+=("VENDOR_DOLBY_RC")
+        fi
+
+        # 4. Bật Virtual SIM service
+        local vsim_rc="${STOCK_VENDOR_DIR}/etc/init/vendor.xiaomi.hardware.vsimapp@1.0-service.rc"
+        if [ -f "${vsim_rc}" ]; then
+            sed -i 's/^#[[:space:]]*service vendor\.vsimservice/service vendor.vsimservice/' "${vsim_rc}"
+            HOS4_PATCHES_APPLIED+=("VENDOR_VSIM_RC")
+        fi
+
+        # 5. Dừng early_pstore_log khi boot completed
+        local pstore_rc="${STOCK_VENDOR_DIR}/etc/init/early_pstore_log.rc"
+        if [ -f "${pstore_rc}" ]; then
+            if ! grep -q "stop vendor.early_pstore_log" "${pstore_rc}"; then
+                sed -i '/on property:sys.boot_completed=1/a \    stop vendor.early_pstore_log' "${pstore_rc}"
+                HOS4_PATCHES_APPLIED+=("VENDOR_PSTORE_RC")
+            fi
+        fi
+
+        # 6. Tắt speculative fence trong display HAL để chống giật lag UI
+        local disp_sh="${STOCK_VENDOR_DIR}/bin/init.qti.display_boot.sh"
+        if [ -f "${disp_sh}" ]; then
+            sed -i 's/setprop vendor\.display\.enable_spec_fence 1/setprop vendor.display.enable_spec_fence 0/g' "${disp_sh}"
+            HOS4_PATCHES_APPLIED+=("VENDOR_SPEC_FENCE_0")
+        fi
+
+        # 7. Un-comment mi_ext overlay mounts trong fstab
+        local fstab=$(find "${STOCK_VENDOR_DIR}/etc" -name "fstab.qcom" 2>/dev/null | head -n 1)
+        if [ -f "${fstab}" ]; then
+            sed -i '/overlay.*mi_ext/s/^#[[:space:]]*//' "${fstab}"
+            HOS4_PATCHES_APPLIED+=("FSTAB_MI_EXT_UNCOMMENT")
+        fi
+
+        # 8. Thêm Consumer IR hardware support
+        local perm_dir="${STOCK_VENDOR_DIR}/etc/permissions"
+        if [ -d "${perm_dir}" ] && [ ! -f "${perm_dir}/android.hardware.consumerir.xml" ]; then
+            cat << 'EOF' > "${perm_dir}/android.hardware.consumerir.xml"
+<permissions>
+    <feature name="android.hardware.consumerir" />
+</permissions>
+EOF
+            HOS4_PATCHES_APPLIED+=("VENDOR_CONSUMER_IR")
+        fi
+        log "  [✓] Hoàn tất áp dụng các bản vá Vendor."
+    fi
 else
     log "  [i] Bỏ qua MIO-KITCHEN Patchset (Không thỏa mãn đồng thời HyperOS 4 và VNDK <= 32)."
 fi
@@ -460,9 +529,27 @@ repack_partition "system"
 repack_partition "system_ext"
 repack_partition "product"
 
+# Nếu có vá Vendor, repack lại vendor.img
+if [ "${HOS4_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ] && [ -d "${WORKDIR}/stock/unpacked/vendor" ]; then
+    log "Đóng gói lại vendor.img sau khi vá..."
+    if [ "${FS_TYPE}" == "erofs" ]; then
+        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "--mount-point=/vendor" "${WORKDIR}/repacked/vendor.img" "${WORKDIR}/stock/unpacked/vendor" 2>/dev/null || \
+        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "${WORKDIR}/repacked/vendor.img" "${WORKDIR}/stock/unpacked/vendor" 2>/dev/null || \
+        mkfs.erofs -zlz4hc,0 -T 1230768000 "--mount-point=/vendor" "${WORKDIR}/repacked/vendor.img" "${WORKDIR}/stock/unpacked/vendor"
+    else
+        local dir_size
+        dir_size=$(du -sb "${WORKDIR}/stock/unpacked/vendor" | cut -f1)
+        local img_size=$(( dir_size + 64 * 1024 * 1024 ))
+        truncate -s "${img_size}" "${WORKDIR}/repacked/vendor.img"
+        mke2fs -O ^has_journal -m 0 -F -t ext4 "${WORKDIR}/repacked/vendor.img" >/dev/null 2>&1
+        e2cp -a "${WORKDIR}/stock/unpacked/vendor/." "${WORKDIR}/repacked/vendor.img}:/" >/dev/null 2>&1 || true
+    fi
+    # Dùng vendor.img vừa repack thay cho stock vendor gốc
+    mv -f "${WORKDIR}/repacked/vendor.img" "${STOCK_EXT}/vendor.img"
+fi
+
 # Dọn dẹp thư mục unpack để tiết kiệm dung lượng
 rm -rf "${WORKDIR}/donor/unpacked" "${WORKDIR}/stock/unpacked" 2>/dev/null || true
-
 # ==============================================================================
 # BƯỚC 6: ĐÓNG GÓI SUPER IMAGE (REPACK SUPER)
 # ==============================================================================
