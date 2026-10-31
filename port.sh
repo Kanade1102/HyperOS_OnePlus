@@ -423,24 +423,49 @@ if [ "${HOS4_DONOR_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; th
         done
     fi
 
-    # 4.3.2 Cập nhật SELinux Policy: Gắn typepermissive bridge & AVC fix vào plat_sepolicy.cil
-    DONOR_PLAT_SEPOLICY=$(find "${WORKDIR}/donor/unpacked/system" -type f -name "plat_sepolicy.cil" 2>/dev/null | head -n 1)
-    SEPOLICY_PATCH="${HERE}/fixes/hyperos4/plat_sepolicy_patch.cil"
-    if [ -f "${DONOR_PLAT_SEPOLICY}" ] && [ -f "${SEPOLICY_PATCH}" ]; then
-        if ! grep -q "Xiaomi Legacy HAL Permissive Bridge" "${DONOR_PLAT_SEPOLICY}"; then
-            log "  [+] Ghép SELinux Permissive Bridge & AVC fix rules vào plat_sepolicy.cil..."
-            cat "${SEPOLICY_PATCH}" >> "${DONOR_PLAT_SEPOLICY}"
-            
-            # Cập nhật lại sha256 checksum tương ứng nếu file hash tồn tại
-            DONOR_SEPOLICY_HASH=$(dirname "${DONOR_PLAT_SEPOLICY}")/plat_sepolicy_and_mapping.sha256
-            if [ -f "${DONOR_SEPOLICY_HASH}" ]; then
-                sha256sum "${DONOR_PLAT_SEPOLICY}" | cut -d' ' -f1 > "${DONOR_SEPOLICY_HASH}"
-                log "  [✓] Đã cập nhật plat_sepolicy_and_mapping.sha256"
+    # 4.4.2 Force init set permissive (write /sys/fs/selinux/enforce 0)
+    log "  [+] Cấu hình force init set permissive..."
+    local init_rc_found=false
+    while IFS= read -r rc_file; do
+        if [ -n "${rc_file}" ] && [ -f "${rc_file}" ]; then
+            if ! grep -q "write /sys/fs/selinux/enforce 0" "${rc_file}"; then
+                log "  [+] Thêm lệnh force permissive vào ${rc_file}..."
+                cat << 'EOF' >> "${rc_file}"
+
+on early-init
+    write /sys/fs/selinux/enforce 0
+
+on init
+    write /sys/fs/selinux/enforce 0
+
+on post-fs
+    write /sys/fs/selinux/enforce 0
+EOF
+                init_rc_found=true
             fi
-            HOS4_PATCHES_APPLIED+=("SELINUX_PERMISSIVE_BRIDGE")
         fi
+    done < <(find "${WORKDIR}/donor/unpacked/system" -type f \( -path "*/etc/init/hw/init.rc" -o -name "init.rc" \) 2>/dev/null)
+
+    DONOR_SYS_ETC_INIT=$(find "${WORKDIR}/donor/unpacked/system" -type d -path "*/etc/init" ! -path "*/hw*" 2>/dev/null | head -n 1)
+    if [ -n "${DONOR_SYS_ETC_INIT}" ] && [ -d "${DONOR_SYS_ETC_INIT}" ]; then
+        log "  [+] Tạo ${DONOR_SYS_ETC_INIT}/permissive.rc..."
+        cat << 'EOF' > "${DONOR_SYS_ETC_INIT}/permissive.rc"
+on early-init
+    write /sys/fs/selinux/enforce 0
+
+on init
+    write /sys/fs/selinux/enforce 0
+
+on post-fs
+    write /sys/fs/selinux/enforce 0
+EOF
+        init_rc_found=true
     fi
 
+    if [ "${init_rc_found}" = "true" ]; then
+        log "  [✓] Đã kích hoạt lệnh force init set permissive."
+        HOS4_PATCHES_APPLIED+=("INIT_FORCE_PERMISSIVE")
+    fi
     # 4.3.3 Áp dụng Vendor Fixes từ vendor_changes_report (MIO-KITCHEN)
     STOCK_VENDOR_DIR="${WORKDIR}/stock/unpacked/vendor"
     if [ -d "${STOCK_VENDOR_DIR}" ]; then
