@@ -523,6 +523,23 @@ EOF
 EOF
             HOS4_PATCHES_APPLIED+=("VENDOR_CONSUMER_IR")
         fi
+
+        # 9. Force init set permissive in vendor init rc scripts
+        local vendor_init_dir="${STOCK_VENDOR_DIR}/etc/init"
+        if [ -d "${vendor_init_dir}" ]; then
+            log "  [+] Thêm permissive.rc vào vendor/etc/init/..."
+            cat << 'EOF' > "${vendor_init_dir}/permissive.rc"
+on early-init
+    write /sys/fs/selinux/enforce 0
+
+on init
+    write /sys/fs/selinux/enforce 0
+
+on post-fs
+    write /sys/fs/selinux/enforce 0
+EOF
+            HOS4_PATCHES_APPLIED+=("VENDOR_FORCE_PERMISSIVE")
+        fi
         log "  [✓] Hoàn tất áp dụng các bản vá Vendor."
     fi
 else
