@@ -100,7 +100,7 @@ extract_rom_images() {
 
     local parts
     if [ "${is_stock}" == "true" ]; then
-        parts="system_ext,product,vendor,vendor_dlkm,system_dlkm,mi_ext,odm,boot,vendor_boot,dtbo,vbmeta,vbmeta_system,vbmeta_vendor,cust,modem,xbl,xbl_config,uefisecapp,featenabler,hyp,tz,abl,dsp"
+        parts="system_ext,product,vendor,vendor_dlkm,system_dlkm,mi_ext,odm,boot,vendor_boot,init_boot,dtbo,vbmeta,vbmeta_system,vbmeta_vendor,cust,modem,xbl,xbl_config,uefisecapp,featenabler,hyp,tz,abl,dsp,aop,aop_config,bluetooth,cpucp,devcfg,imagefv,keymaster,qupfw,shrm,uefi"
     else
         parts="system,system_ext,product"
     fi
@@ -149,7 +149,7 @@ rm -f "${STOCK_FILE}" 2>/dev/null || true
 
 STOCK_EXT="${WORKDIR}/stock/extracted"
 STOCK_FW="${WORKDIR}/stock/firmware"
-for img in boot vendor_boot dtbo vbmeta vbmeta_system vbmeta_vendor cust modem xbl xbl_config uefisecapp featenabler hyp tz abl dsp; do
+for img in boot vendor_boot init_boot dtbo vbmeta vbmeta_system vbmeta_vendor cust modem xbl xbl_config uefisecapp featenabler hyp tz abl dsp aop aop_config bluetooth cpucp devcfg imagefv keymaster qupfw shrm uefi; do
     if [ -f "${STOCK_EXT}/${img}.img" ]; then
         mv "${STOCK_EXT}/${img}.img" "${STOCK_FW}/"
     fi
@@ -231,6 +231,38 @@ log "    • Stock: ${UNPACKED_STOCK[*]:-None}"
 log "    • Donor: ${UNPACKED_DONOR[*]:-None}"
 log "=========================================================="
 notify_stage "unpack"
+
+# Tự động nhận diện thiết bị Stock & Donor từ URL hoặc build.prop
+detect_codename() {
+    local url="$1"
+    local prop_dir="$2"
+    local default_name="$3"
+
+    local prop_dev
+    prop_dev=$(grep -h -E "^ro\.(product\.(vendor|system|product)\.device|vendor\.product\.device)=" "${prop_dir}"/*/*/build.prop "${prop_dir}"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
+    if [ -n "${prop_dev}" ]; then
+        echo "${prop_dev}" | tr '[:upper:]' '[:lower:]'
+        return
+    fi
+
+    local fn
+    fn=$(basename "${url%%\?*}")
+    local url_dev
+    url_dev=$(echo "${fn}" | sed -n -E 's/([a-zA-Z0-9]+)_(eea_global|global|in_global|ru_global|id_global|tr_global|tw_global|cn|user).*/\1/p')
+    [ -z "${url_dev}" ] && url_dev=$(echo "${fn}" | sed -n -E 's/miui_([a-zA-Z0-9]+)_.*/\1/p')
+    if [ -n "${url_dev}" ]; then
+        echo "${url_dev}" | tr '[:upper:]' '[:lower:]'
+        return
+    fi
+
+    echo "${default_name}"
+}
+
+STOCK_DEVICE=$(detect_codename "${STOCK_URL}" "${WORKDIR}/stock/unpacked" "stock")
+DONOR_DEVICE=$(detect_codename "${DONOR_URL}" "${WORKDIR}/donor/unpacked" "donor")
+STOCK_MODEL=$(grep -h -E "^ro\.(product\.(vendor|product|odm)\.model|vendor\.product\.model)=" "${WORKDIR}/stock/unpacked"/*/*/build.prop "${WORKDIR}/stock/unpacked"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
+STOCK_NAME=$(grep -h -E "^ro\.(product\.(vendor|product|odm)\.name|vendor\.product\.name)=" "${WORKDIR}/stock/unpacked"/*/*/build.prop "${WORKDIR}/stock/unpacked"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "${STOCK_DEVICE}")
+log "  [*] Nhận diện: Stock=${STOCK_DEVICE} (Name=${STOCK_NAME}, Model=${STOCK_MODEL}), Donor=${DONOR_DEVICE}"
 
 # ==============================================================================
 # BƯỚC 4: CHỈNH SỬA & VÁ LỖI (MODIFY & PATCH)
@@ -342,7 +374,14 @@ if [ -n "${STOCK_FEAT_DIR}" ] && [ -d "${STOCK_FEAT_DIR}" ] && [ -n "${DONOR_FEA
             FEATURES_COPIED+=("${fname}")
         fi
     done
-    log "  [✓] Đã sao chép ${#FEATURES_COPIED[@]} file device_features sang ${DONOR_FEAT_DIR}/ (chỉ giữ của Stock)"
+    if [ -f "${DONOR_FEAT_DIR}/${STOCK_DEVICE}.xml" ] && [ "${STOCK_DEVICE}" != "${DONOR_DEVICE}" ]; then
+        cp -f "${DONOR_FEAT_DIR}/${STOCK_DEVICE}.xml" "${DONOR_FEAT_DIR}/${DONOR_DEVICE}.xml"
+        log "      -> Đảm bảo tương thích: sao chép ${STOCK_DEVICE}.xml sang ${DONOR_DEVICE}.xml"
+    elif [ -f "${DONOR_FEAT_DIR}/${DONOR_DEVICE}.xml" ] && [ ! -f "${DONOR_FEAT_DIR}/${STOCK_DEVICE}.xml" ]; then
+        cp -f "${DONOR_FEAT_DIR}/${DONOR_DEVICE}.xml" "${DONOR_FEAT_DIR}/${STOCK_DEVICE}.xml"
+        log "      -> Đảm bảo tương thích: sao chép ${DONOR_DEVICE}.xml sang ${STOCK_DEVICE}.xml"
+    fi
+    log "  [✓] Đã sao chép device_features sang ${DONOR_FEAT_DIR}/"
 else
     warn "  [!] Không tìm thấy device_features (Stock: ${STOCK_FEAT_DIR}, Donor: ${DONOR_FEAT_DIR})"
 fi
@@ -391,42 +430,77 @@ else
     warn "  [!] Không tìm thấy thư mục Camera/MiuiCamera trong Stock!"
 fi
 
-# 4.4 Force init set permissive (luôn áp dụng cho cả system và vendor)
-log "--- [4.4] Force init set permissive (system + vendor) ---"
-PERMISSIVE_RC='on early-init
-    write /sys/fs/selinux/enforce 0
+# 4.4 SELinux Policy Bridge (18-domain typepermissive bridge)
+log "--- [4.4] Áp dụng SELinux Policy Bridge (18-domain typepermissive) ---"
+SEPOLICY_APPLIED=false
+for cil_file in "${DONOR_SYS_ROOT}/system/etc/selinux/plat_sepolicy.cil" "${DONOR_SYS_ROOT}/etc/selinux/plat_sepolicy.cil"; do
+    if [ -f "${cil_file}" ]; then
+        log "  [+] Bổ sung 18-domain typepermissive bridge vào ${cil_file#"${WORKDIR}"/}"
+        cat << 'EOF' >> "${cil_file}"
 
-on init
-    write /sys/fs/selinux/enforce 0
-
-on post-fs
-    write /sys/fs/selinux/enforce 0'
-PERMISSIVE_APPLIED=()
-
-# extract.erofs đặt nội dung image ở <thư mục unpack>/<tên phân vùng>/
-DONOR_SYS_ROOT="${WORKDIR}/donor/unpacked/system/system"
-for init_dir in "${DONOR_SYS_ROOT}/system/etc/init" "${DONOR_SYS_ROOT}/etc/init"; do
-    if [ -d "${init_dir}" ]; then
-        printf '%s\n' "${PERMISSIVE_RC}" > "${init_dir}/permissive.rc"
-        log "  [+] Tạo ${init_dir#"${WORKDIR}"/}/permissive.rc"
-        PERMISSIVE_APPLIED+=("system")
-        break
+; --- Legacy Vendor HAL Permissive Bridges ---
+(typepermissive init)
+(typepermissive vendor_init)
+(typepermissive ueventd)
+(typepermissive vold)
+(typepermissive system_server)
+(typepermissive servicemanager)
+(typepermissive hwservicemanager)
+(typepermissive vndservicemanager)
+(typepermissive keystore)
+(typepermissive lmkd)
+(typepermissive surfaceflinger)
+(typepermissive zygote)
+(typepermissive su)
+(typepermissive shell)
+(typepermissive netd)
+(typepermissive tombstoned)
+(typepermissive logd)
+(typepermissive apexd)
+EOF
+        local cil_dir
+        cil_dir="$(dirname "${cil_file}")"
+        rm -f "${cil_dir}/plat_sepolicy_and_mapping.sha256" "${cil_dir}/precompiled_sepolicy.plat_sepolicy_and_mapping.sha256" 2>/dev/null || true
+        SEPOLICY_APPLIED=true
     fi
 done
-for rc_file in "${DONOR_SYS_ROOT}/system/etc/init/hw/init.rc" "${DONOR_SYS_ROOT}/etc/init/hw/init.rc"; do
-    if [ -f "${rc_file}" ] && ! grep -q "write /sys/fs/selinux/enforce 0" "${rc_file}"; then
-        printf '\n%s\n' "${PERMISSIVE_RC}" >> "${rc_file}"
-        log "  [+] Thêm lệnh permissive vào ${rc_file#"${WORKDIR}"/}"
+[ "${SEPOLICY_APPLIED}" = "true" ] || warn "  [!] Không tìm thấy plat_sepolicy.cil trong Donor!"
+
+# 4.5 Reconcile build.prop device properties
+log "--- [4.5] Đồng bộ thuộc tính thiết bị trong build.prop ---"
+patch_prop_file() {
+    local bprop="$1"
+    local key="$2"
+    local val="$3"
+    [ -f "${bprop}" ] || return 0
+    [ -z "${val}" ] && return 0
+    if grep -q -E "^${key}=" "${bprop}"; then
+        sed -i "s|^${key}=.*|${key}=${val}|g" "${bprop}"
+    else
+        echo "${key}=${val}" >> "${bprop}"
+    fi
+}
+
+for bprop in $(find "${DONOR_SYS_ROOT}" "${DONOR_PRODUCT_ROOT}" "${DONOR_SYSEXT_ROOT}" -type f -name "build.prop" 2>/dev/null); do
+    log "  [+] Cập nhật build.prop: ${bprop#"${WORKDIR}"/}"
+    patch_prop_file "${bprop}" "ro.product.device" "${STOCK_DEVICE}"
+    patch_prop_file "${bprop}" "ro.product.system.device" "${STOCK_DEVICE}"
+    patch_prop_file "${bprop}" "ro.product.product.device" "${STOCK_DEVICE}"
+    patch_prop_file "${bprop}" "ro.product.system_ext.device" "${STOCK_DEVICE}"
+    patch_prop_file "${bprop}" "ro.build.product" "${STOCK_DEVICE}"
+    if [ -n "${STOCK_NAME}" ]; then
+        patch_prop_file "${bprop}" "ro.product.name" "${STOCK_NAME}"
+        patch_prop_file "${bprop}" "ro.product.system.name" "${STOCK_NAME}"
+        patch_prop_file "${bprop}" "ro.product.product.name" "${STOCK_NAME}"
+        patch_prop_file "${bprop}" "ro.product.system_ext.name" "${STOCK_NAME}"
+    fi
+    if [ -n "${STOCK_MODEL}" ]; then
+        patch_prop_file "${bprop}" "ro.product.model" "${STOCK_MODEL}"
+        patch_prop_file "${bprop}" "ro.product.system.model" "${STOCK_MODEL}"
+        patch_prop_file "${bprop}" "ro.product.product.model" "${STOCK_MODEL}"
+        patch_prop_file "${bprop}" "ro.product.system_ext.model" "${STOCK_MODEL}"
     fi
 done
-
-STOCK_VENDOR_ROOT="${WORKDIR}/stock/unpacked/vendor/vendor"
-if [ -d "${STOCK_VENDOR_ROOT}/etc/init" ]; then
-    printf '%s\n' "${PERMISSIVE_RC}" > "${STOCK_VENDOR_ROOT}/etc/init/permissive.rc"
-    log "  [+] Tạo vendor/etc/init/permissive.rc"
-    PERMISSIVE_APPLIED+=("vendor")
-fi
-[ ${#PERMISSIVE_APPLIED[@]} -eq 0 ] && warn "  [!] Không tìm thấy thư mục etc/init để thêm permissive.rc"
 
 # 4.4 Áp dụng Patch MIO-KITCHEN (Chỉ áp dụng khi DONOR là HyperOS 4 VÀ VNDK <= 32)
 log "--- [4.4] Kiểm tra điều kiện áp dụng Patch MIO-KITCHEN (Donor HyperOS 4 + VNDK <= 32) ---"
@@ -536,7 +610,7 @@ mkdir -p "${HERE}/build_info"
 {
     echo "VNDK: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
     echo "HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
-    echo "Permissive: ${PERMISSIVE_APPLIED[*]:-None}"
+    echo "SEPolicy Bridge: ${SEPOLICY_APPLIED}"
     echo "Camera: ${CAMERA_COPIED}"
     echo "Features: ${FEATURES_COPIED[*]:-None}"
     echo "Display: ${DISPLAY_COPIED[*]:-None}"
@@ -547,7 +621,7 @@ log "=========================================================="
 log "[✓] Tổng kết trạng thái chỉnh sửa ROM (Patch Summary):"
 log "    • VNDK APEX: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
 log "    • HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
-log "    • Force Permissive: ${PERMISSIVE_APPLIED[*]:-None}"
+    log "    • SEPolicy Bridge: ${SEPOLICY_APPLIED}"
 log "    • Camera: ${CAMERA_COPIED}"
 log "    • Device Features: ${FEATURES_COPIED[*]:-None}"
 log "    • Display Config: ${DISPLAY_COPIED[*]:-None}"
@@ -556,35 +630,6 @@ log "=========================================================="
     notify_stage "build"
 }
 modify_and_patch
-# Tự động nhận diện thiết bị Stock & Donor từ URL hoặc build.prop
-detect_codename() {
-    local url="$1"
-    local prop_dir="$2"
-    local default_name="$3"
-
-    local prop_dev
-    prop_dev=$(grep -h -E "^ro\.(product\.(vendor|system|product)\.device|vendor\.product\.device)=" "${prop_dir}"/*/*/build.prop "${prop_dir}"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
-    if [ -n "${prop_dev}" ]; then
-        echo "${prop_dev}" | tr '[:upper:]' '[:lower:]'
-        return
-    fi
-
-    local fn
-    fn=$(basename "${url%%\?*}")
-    local url_dev
-    url_dev=$(echo "${fn}" | sed -n -E 's/([a-zA-Z0-9]+)_(eea_global|global|in_global|ru_global|id_global|tr_global|tw_global|cn|user).*/\1/p')
-    [ -z "${url_dev}" ] && url_dev=$(echo "${fn}" | sed -n -E 's/miui_([a-zA-Z0-9]+)_.*/\1/p')
-    if [ -n "${url_dev}" ]; then
-        echo "${url_dev}" | tr '[:upper:]' '[:lower:]'
-        return
-    fi
-
-    echo "${default_name}"
-}
-
-STOCK_DEVICE=$(detect_codename "${STOCK_URL}" "${WORKDIR}/stock/unpacked" "stock")
-DONOR_DEVICE=$(detect_codename "${DONOR_URL}" "${WORKDIR}/donor/unpacked" "donor")
-
 # Nhận diện version HyperOS của Donor (OS1, OS2, OS3, OS4...)
 HOS_VER="HyperOS"
 if [ "${HOS4_DONOR_DETECTED}" = "true" ]; then
@@ -670,6 +715,9 @@ else
     PART_ARGS=()
     LP_GROUP_SIZE=0
 
+    BASE_GROUP="${SUPER_GROUP%_a}"
+    BASE_GROUP="${BASE_GROUP%_b}"
+
     add_partition_to_super() {
         local name="$1"
         local path="$2"
@@ -677,10 +725,11 @@ else
         if [ -f "${path}" ]; then
             local psize
             psize=$(stat -c%s "${path}")
-            PART_ARGS+=(--partition "${name}:none:${psize}:${SUPER_GROUP}")
-            PART_ARGS+=(--image "${name}=${path}")
+            PART_ARGS+=(--partition "${name}_a:readonly:${psize}:${BASE_GROUP}_a")
+            PART_ARGS+=(--image "${name}_a=${path}")
+            PART_ARGS+=(--partition "${name}_b:readonly:0:${BASE_GROUP}_b")
             LP_GROUP_SIZE=$(( LP_GROUP_SIZE + psize ))
-            log "Thêm vào super: ${name} (${psize} bytes)"
+            log "Thêm vào super: ${name}_a (${psize} bytes) & ${name}_b (0 bytes)"
         else
             warn "Không tìm thấy file ${path}, bỏ qua ${name}."
         fi
@@ -706,9 +755,11 @@ else
     "${LPMAKE_BIN}" \
         --metadata-size 65536 \
         --super-name super \
-        --metadata-slots 2 \
+        --metadata-slots 3 \
+        --virtual-ab \
         --device "super:${SUPER_SIZE}" \
-        --group "${SUPER_GROUP}:${LP_GROUP_SIZE}" \
+        --group "${BASE_GROUP}_a:${LP_GROUP_SIZE}" \
+        --group "${BASE_GROUP}_b:0" \
         "${PART_ARGS[@]}" \
         --sparse \
         --output "${SUPER_IMG}"
@@ -744,11 +795,13 @@ for img in images/*.img; do
     name="$(basename "${img}" .img)"
     case "${name}" in
         super) ;;
-        vbmeta) fastboot --disable-verity --disable-verification --slot=all flash vbmeta "${img}" ;;
+        vbmeta*) fastboot --disable-verity --disable-verification --slot=all flash "${name}" "${img}" ;;
         *) fastboot --slot=all flash "${name}" "${img}" ;;
     esac
 done
 fastboot flash super images/super.img
+fastboot erase userdata || true
+fastboot erase metadata || true
 fastboot reboot
 echo "Flash hoàn tất! Thiết bị đang khởi động lại."
 EOF
@@ -770,6 +823,8 @@ if not exist images\super.img (echo Thieu images\super.img& goto :fail)
 
 for %%f in (images\*.img) do call :flash "%%~nf" "%%f" || goto :fail
 fastboot flash super images\super.img || goto :fail
+fastboot erase userdata
+fastboot erase metadata
 fastboot reboot
 echo Flash hoan tat! Thiet bi dang khoi dong lai.
 pause
@@ -777,8 +832,9 @@ exit /b 0
 
 :flash
 if /i "%~1"=="super" exit /b 0
-if /i "%~1"=="vbmeta" (
-    fastboot --disable-verity --disable-verification --slot=all flash vbmeta %2
+set "partname=%~1"
+if /i "%partname:~0,6%"=="vbmeta" (
+    fastboot --disable-verity --disable-verification --slot=all flash %~1 %2
 ) else (
     fastboot --slot=all flash %~1 %2
 )

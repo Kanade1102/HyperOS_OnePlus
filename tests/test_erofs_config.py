@@ -67,6 +67,20 @@ class SyncConfigTest(unittest.TestCase):
             fs_config = (work / "config" / "product_fs_config").read_text().splitlines()
             self.assertEqual(fs_config.count("product/apex/old.apex 0 0 0644"), 1)
 
+    def test_executable_files_mode_0755(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            make_unpacked(work, "system", "system_file")
+            (work / "system" / "bin").mkdir(parents=True)
+            (work / "system" / "bin" / "toybox").write_text("#!/bin/sh\n")
+            (work / "system" / "etc").mkdir(parents=True)
+            (work / "system" / "etc" / "init.setup.sh").write_text("#!/bin/sh\n")
+
+            erofs_config.sync_config(str(work), "system")
+
+            fs_config = (work / "config" / "system_fs_config").read_text()
+            self.assertIn("system/bin/toybox 0 2000 0755", fs_config)
+            self.assertIn("system/etc/init.setup.sh 0 2000 0755", fs_config)
 
 if __name__ == "__main__":
     unittest.main()

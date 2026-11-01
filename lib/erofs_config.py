@@ -88,8 +88,12 @@ def sync_config(work, part):
         nonlocal added_fs, added_fc
         fs_key = "%s/%s" % (part, rel) if rel else part + "/"
         if fs_key not in fs_entries:
-            mode = "0755" if is_dir else "0644"
-            fs_entries[fs_key] = ["0", str(root_gid), mode]
+            # ponytail: bin/xbin and .sh are marked executable (0755); upgrade if finer ACLs needed
+            norm_rel = "/" + rel.replace("\\", "/")
+            is_exec = is_dir or "/bin/" in norm_rel or "/xbin/" in norm_rel or rel.endswith(".sh")
+            mode = "0755" if is_exec else "0644"
+            gid = 2000 if (is_exec and not is_dir and part in ("system", "system_ext", "product")) else root_gid
+            fs_entries[fs_key] = ["0", str(gid), mode]
             fs_order.append(fs_key)
             added_fs += 1
         norm = "/%s/%s" % (part, rel) if rel else "/" + part
