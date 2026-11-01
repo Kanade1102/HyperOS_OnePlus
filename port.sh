@@ -46,6 +46,7 @@ notify_stage() {
 
 [ -z "${STOCK_URL}" ] && error "Thiếu đường dẫn ROM Stock (--stock hoặc biến STOCK_URL)"
 [ -z "${DONOR_URL}" ] && error "Thiếu đường dẫn ROM Donor HyperOS (--donor/--hyperos hoặc biến DONOR_URL)"
+[ "${FS_TYPE}" = "erofs" ] || error "FS_TYPE=${FS_TYPE} chưa được hỗ trợ: đóng gói ext4 hiện không áp dụng được fs_config/SELinux contexts, chỉ dùng erofs"
 
 # ==============================================================================
 # BƯỚC 1: TẢI ROM (DOWNLOAD)
@@ -64,10 +65,10 @@ download_rom() {
 
     log "Đang tải: ${url} -> $(basename "${dest}")"
     if command -v aria2c >/dev/null 2>&1; then
-        aria2c -s 16 -x 16 -k 1M --file-allocation=none --check-certificate=false "${url}" -o "$(basename "${dest}")" -d "$(dirname "${dest}")" || \
-        curl -k -L -C - -o "${dest}" "${url}"
+        aria2c -s 16 -x 16 -k 1M --file-allocation=none "${url}" -o "$(basename "${dest}")" -d "$(dirname "${dest}")" || \
+        curl -fL -C - -o "${dest}" "${url}"
     else
-        curl -k -L -C - -o "${dest}" "${url}"
+        curl -fL -C - -o "${dest}" "${url}"
     fi
 }
 
@@ -121,7 +122,8 @@ extract_rom_images() {
 
     if [ "${found}" != "true" ]; then
         log "Trích xuất archive dự phòng bằng 7z..."
-        local tmp_extract="${WORKDIR}/tmp_$(basename "${target_dir}")"
+        local tmp_extract
+        tmp_extract="${WORKDIR}/tmp_$(basename "${target_dir}")"
         mkdir -p "${tmp_extract}"
         7z x -y "${file}" -o"${tmp_extract}" >/dev/null 2>&1 || true
 
@@ -169,8 +171,6 @@ unpack_img() {
     local out="$2"
     local part_name
     part_name="$(basename "${img}" .img)"
-    local src_label
-    src_label="$(basename "$(dirname "$(dirname "${out}")")")"
 
     if [ ! -f "${img}" ]; then
         warn "[-] Bỏ qua unpack ${part_name}: File ${img} không tồn tại!"
@@ -284,7 +284,7 @@ if [ -n "${STOCK_APEX}" ] && [ -d "${STOCK_APEX}" ]; then
             vndk_name=$(basename "${vndk_item}")
             log "  [+] Phát hiện VNDK APEX: ${vndk_name}"
             log "      -> Xóa bản cũ trong Donor (nếu có): ${DONOR_APEX}/${vndk_name}"
-            rm -rf "${DONOR_APEX}/${vndk_name}"
+            rm -rf "${DONOR_APEX:?}/${vndk_name}"
             log "      -> Sao chép full: ${vndk_item} -> ${DONOR_APEX}/"
             cp -r -a "${vndk_item}" "${DONOR_APEX}/"
             log "  [✓] Hoàn tất đồng bộ: ${vndk_name}"
@@ -491,7 +491,8 @@ if [ "${HOS4_DONOR_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; th
         fi
 
         # 7. Un-comment mi_ext overlay mounts trong fstab
-        local fstab=$(find "${STOCK_VENDOR_DIR}/etc" -name "fstab.qcom" 2>/dev/null | head -n 1)
+        local fstab
+        fstab=$(find "${STOCK_VENDOR_DIR}/etc" -name "fstab.qcom" 2>/dev/null | head -n 1)
         if [ -f "${fstab}" ]; then
             sed -i '/overlay.*mi_ext/s/^#[[:space:]]*//' "${fstab}"
             HOS4_PATCHES_APPLIED+=("FSTAB_MI_EXT_UNCOMMENT")
@@ -555,6 +556,49 @@ log "=========================================================="
     notify_stage "build"
 }
 modify_and_patch
+# Tự động nhận diện thiết bị Stock & Donor từ URL hoặc build.prop
+detect_codename() {
+    local url="$1"
+    local prop_dir="$2"
+    local default_name="$3"
+
+    local prop_dev
+    prop_dev=$(grep -h -E "^ro\.(product\.(vendor|system|product)\.device|vendor\.product\.device)=" "${prop_dir}"/*/*/build.prop "${prop_dir}"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
+    if [ -n "${prop_dev}" ]; then
+        echo "${prop_dev}" | tr '[:upper:]' '[:lower:]'
+        return
+    fi
+
+    local fn
+    fn=$(basename "${url%%\?*}")
+    local url_dev
+    url_dev=$(echo "${fn}" | sed -n -E 's/([a-zA-Z0-9]+)_(eea_global|global|in_global|ru_global|id_global|tr_global|tw_global|cn|user).*/\1/p')
+    [ -z "${url_dev}" ] && url_dev=$(echo "${fn}" | sed -n -E 's/miui_([a-zA-Z0-9]+)_.*/\1/p')
+    if [ -n "${url_dev}" ]; then
+        echo "${url_dev}" | tr '[:upper:]' '[:lower:]'
+        return
+    fi
+
+    echo "${default_name}"
+}
+
+STOCK_DEVICE=$(detect_codename "${STOCK_URL}" "${WORKDIR}/stock/unpacked" "stock")
+DONOR_DEVICE=$(detect_codename "${DONOR_URL}" "${WORKDIR}/donor/unpacked" "donor")
+
+# Nhận diện version HyperOS của Donor (OS1, OS2, OS3, OS4...)
+HOS_VER="HyperOS"
+if [ "${HOS4_DONOR_DETECTED}" = "true" ]; then
+    HOS_VER="HyperOS4"
+else
+    DONOR_INCREMENTAL=$(grep -h -E "^ro\.build\.version\.incremental=" "${WORKDIR}/donor/unpacked"/*/*/build.prop "${WORKDIR}/donor/unpacked"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 || echo "${DONOR_URL}")
+    VER_NUM=$(echo "${DONOR_INCREMENTAL}" | grep -o -E 'OS[0-9]+' | head -n 1 | tr -d 'OS' || echo "")
+    if [ -n "${VER_NUM}" ]; then
+        HOS_VER="HyperOS${VER_NUM}"
+    else
+        HOS_VER="HyperOS"
+    fi
+fi
+
 # ==============================================================================
 # BƯỚC 5: ĐÓNG GÓI LẠI PHÂN VÙNG (REPACK PARTITIONS)
 # ==============================================================================
@@ -580,21 +624,12 @@ repack_partition() {
 
     log "Đóng gói ${part}.img..."
     rm -f "${out_img}"
-    if [ "${FS_TYPE}" == "erofs" ]; then
-        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 \
-            "--mount-point=/${part}" \
-            "--product-out=${work}" \
-            "--fs-config-file=${fs_config}" \
-            "--file-contexts=${file_contexts}" \
-            "${out_img}" "${src_dir}"
-    else
-        local dir_size img_size
-        dir_size=$(du -sb "${src_dir}" | cut -f1)
-        img_size=$(( dir_size + 64 * 1024 * 1024 ))
-        truncate -s "${img_size}" "${out_img}"
-        mke2fs -O ^has_journal -m 0 -F -t ext4 "${out_img}" >/dev/null 2>&1
-        e2cp -a "${src_dir}/." "${out_img}:/" >/dev/null 2>&1 || true
-    fi
+    mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 \
+        "--mount-point=/${part}" \
+        "--product-out=${work}" \
+        "--fs-config-file=${fs_config}" \
+        "--file-contexts=${file_contexts}" \
+        "${out_img}" "${src_dir}"
     [ -s "${out_img}" ] || error "Đóng gói ${part}.img thất bại!"
 }
 
@@ -688,32 +723,32 @@ else
         cp -r "${STOCK_FW}/"* "${PKG_DIR}/images/" 2>/dev/null || true
     fi
 
+    # Flash toàn bộ ở chế độ bootloader giống script fastboot chính thức của Xiaomi.
+    # --slot=all ghi cả 2 slot với phân vùng A/B, phân vùng không có slot chỉ ghi 1 lần.
     cat << 'EOF' > "${PKG_DIR}/flash_all.sh"
 #!/usr/bin/env bash
 set -e
+cd "$(dirname "$0")"
+command -v fastboot >/dev/null 2>&1 || { echo "Không tìm thấy fastboot trong PATH"; exit 1; }
 echo "=========================================="
 echo "   Flashing Ported HyperOS for Xiaomi     "
 echo "=========================================="
-[ -f images/boot.img ] && fastboot flash boot images/boot.img || true
-[ -f images/vendor_boot.img ] && fastboot flash vendor_boot images/vendor_boot.img || true
-[ -f images/dtbo.img ] && fastboot flash dtbo images/dtbo.img || true
-[ -f images/vbmeta.img ] && fastboot flash vbmeta images/vbmeta.img --disable-verity --disable-verification || true
-[ -f images/vbmeta_system.img ] && fastboot flash vbmeta_system images/vbmeta_system.img || true
-[ -f images/vbmeta_vendor.img ] && fastboot flash vbmeta_vendor images/vbmeta_vendor.img || true
-[ -f images/cust.img ] && fastboot flash cust images/cust.img || true
-[ -f images/modem.img ] && fastboot flash modem images/modem.img || true
-
-echo "Chuyển sang fastbootd..."
-fastboot reboot fastboot
-sleep 3
-
-if [ -f images/super.zst ]; then
+if [ -f images/super.zst ] && [ ! -f images/super.img ]; then
+    command -v zstd >/dev/null 2>&1 || { echo "Cần zstd để giải nén images/super.zst"; exit 1; }
     echo "Giải nén super.zst..."
     zstd -d images/super.zst -o images/super.img
 fi
-if [ -f images/super.img ]; then
-    fastboot flash super images/super.img
-fi
+[ -f images/super.img ] || { echo "Thiếu images/super.img"; exit 1; }
+
+for img in images/*.img; do
+    name="$(basename "${img}" .img)"
+    case "${name}" in
+        super) ;;
+        vbmeta) fastboot --disable-verity --disable-verification --slot=all flash vbmeta "${img}" ;;
+        *) fastboot --slot=all flash "${name}" "${img}" ;;
+    esac
+done
+fastboot flash super images/super.img
 fastboot reboot
 echo "Flash hoàn tất! Thiết bị đang khởi động lại."
 EOF
@@ -721,33 +756,41 @@ EOF
 
     cat << 'EOF' > "${PKG_DIR}/flash_all.bat"
 @echo off
+cd /d "%~dp0"
+where fastboot >nul 2>nul || (echo Khong tim thay fastboot trong PATH& goto :fail)
 echo ==========================================
-echo    Flashing Ported HyperOS for Xiaomi     
+echo    Flashing Ported HyperOS for Xiaomi
 echo ==========================================
-if exist images\boot.img fastboot flash boot images\boot.img
-if exist images\vendor_boot.img fastboot flash vendor_boot images\vendor_boot.img
-if exist images\dtbo.img fastboot flash dtbo images\dtbo.img
-if exist images\vbmeta.img fastboot flash vbmeta images\vbmeta.img --disable-verity --disable-verification
-if exist images\vbmeta_system.img fastboot flash vbmeta_system images\vbmeta_system.img
-if exist images\vbmeta_vendor.img fastboot flash vbmeta_vendor images\vbmeta_vendor.img
-if exist images\cust.img fastboot flash cust images\cust.img
-if exist images\modem.img fastboot flash modem images\modem.img
-
-echo Chuyen sang fastbootd...
-fastboot reboot fastboot
-timeout /t 5
-
-if exist images\super.zst (
+if exist images\super.zst if not exist images\super.img (
+    where zstd >nul 2>nul || (echo Can zstd.exe trong PATH de giai nen images\super.zst& goto :fail)
     echo Giai nen super.zst...
-    zstd -d images\super.zst -o images\super.img
+    zstd -d images\super.zst -o images\super.img || goto :fail
 )
-if exist images\super.img (
-    fastboot flash super images\super.img
-)
+if not exist images\super.img (echo Thieu images\super.img& goto :fail)
+
+for %%f in (images\*.img) do call :flash "%%~nf" "%%f" || goto :fail
+fastboot flash super images\super.img || goto :fail
 fastboot reboot
 echo Flash hoan tat! Thiet bi dang khoi dong lai.
 pause
+exit /b 0
+
+:flash
+if /i "%~1"=="super" exit /b 0
+if /i "%~1"=="vbmeta" (
+    fastboot --disable-verity --disable-verification --slot=all flash vbmeta %2
+) else (
+    fastboot --slot=all flash %~1 %2
+)
+exit /b %errorlevel%
+
+:fail
+echo Flash that bai!
+pause
+exit /b 1
 EOF
+    # cmd.exe xử lý nhãn :flash/:fail không ổn định với file chỉ có LF
+    sed -i 's/$/\r/' "${PKG_DIR}/flash_all.bat"
 
 fi
 
@@ -755,49 +798,6 @@ fi
 # BƯỚC 7: ĐÓNG GÓI ROM HOÀN CHỈNH & TẢI LÊN (PACKAGE & UPLOAD)
 # ==============================================================================
 log "=== BƯỚC 7: ĐÓNG GÓI ROM VÀ UPLOAD ==="
-
-# Tự động nhận diện thiết bị Stock & Donor từ URL hoặc build.prop
-detect_codename() {
-    local url="$1"
-    local prop_dir="$2"
-    local default_name="$3"
-
-    local prop_dev
-    prop_dev=$(grep -h -E "^ro\.(product\.(vendor|system|product)\.device|vendor\.product\.device)=" "${prop_dir}"/*/*/build.prop "${prop_dir}"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
-    if [ -n "${prop_dev}" ]; then
-        echo "${prop_dev}" | tr '[:upper:]' '[:lower:]'
-        return
-    fi
-
-    local fn
-    fn=$(basename "${url%%\?*}")
-    local url_dev
-    url_dev=$(echo "${fn}" | sed -n -E 's/([a-zA-Z0-9]+)_(eea_global|global|in_global|ru_global|id_global|tr_global|tw_global|cn|user).*/\1/p')
-    [ -z "${url_dev}" ] && url_dev=$(echo "${fn}" | sed -n -E 's/miui_([a-zA-Z0-9]+)_.*/\1/p')
-    if [ -n "${url_dev}" ]; then
-        echo "${url_dev}" | tr '[:upper:]' '[:lower:]'
-        return
-    fi
-
-    echo "${default_name}"
-}
-
-STOCK_DEVICE=$(detect_codename "${STOCK_URL}" "${WORKDIR}/stock/unpacked" "stock")
-DONOR_DEVICE=$(detect_codename "${DONOR_URL}" "${WORKDIR}/donor/unpacked" "donor")
-
-# Nhận diện version HyperOS của Donor (OS1, OS2, OS3, OS4...)
-HOS_VER="HyperOS"
-if [ "${HOS4_DONOR_DETECTED}" = "true" ]; then
-    HOS_VER="HyperOS4"
-else
-    DONOR_INCREMENTAL=$(grep -h -E "^ro\.build\.version\.incremental=" "${WORKDIR}/donor/unpacked"/*/*/build.prop "${WORKDIR}/donor/unpacked"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 || echo "${DONOR_URL}")
-    VER_NUM=$(echo "${DONOR_INCREMENTAL}" | grep -o -E 'OS[0-9]+' | head -n 1 | tr -d 'OS' || echo "")
-    if [ -n "${VER_NUM}" ]; then
-        HOS_VER="HyperOS${VER_NUM}"
-    else
-        HOS_VER="HyperOS"
-    fi
-fi
 
 if [ "${BUILD_TARGET}" = "dsu" ]; then
     ZIP_NAME="${HOS_VER}DSU_${STOCK_DEVICE}_${DONOR_DEVICE}.zip"
@@ -815,51 +815,58 @@ echo "${ZIP_NAME}" > "${HERE}/build_info/output_zip.txt"
 
 notify_stage "upload"
 # Upload
+upload_pixeldrain() {
+    local res id
+    res=$(curl -sf -T "${FINAL_ZIP}" https://pixeldrain.com/api/file/ || true)
+    id=$(echo "${res}" | jq -r '.id // empty' 2>/dev/null || true)
+    if [ -n "${id}" ]; then echo "https://pixeldrain.com/u/${id}"; fi
+}
+
+upload_gofile() {
+    local server res url
+    server=$(curl -sf https://api.gofile.io/servers | jq -r '.data.servers[0].name // empty' 2>/dev/null || true)
+    [ -n "${server}" ] || return 0
+    res=$(curl -sf -F "file=@${FINAL_ZIP}" "https://${server}.gofile.io/contents/uploadFile" || true)
+    url=$(echo "${res}" | jq -r '.data.downloadPage // empty' 2>/dev/null || true)
+    if [ -n "${url}" ]; then echo "${url}"; fi
+}
+
 DOWNLOAD_URL=""
 case "${UPLOAD_METHOD}" in
     gdrive)
         log "Tiến hành upload Google Drive..."
-        if [ -f "${HERE}/scripts/upload_gdrive.py" ]; then
-            python3 -m pip install --disable-pip-version-check --quiet google-api-python-client google-auth || true
-            DOWNLOAD_URL=$(python3 "${HERE}/scripts/upload_gdrive.py" "${FINAL_ZIP}" 2>&1 | tail -n 1) || true
-            echo "::notice title=Google Drive URL::${DOWNLOAD_URL}"
-            echo "ROM Link: ${DOWNLOAD_URL}"
-        fi
-        if [ -z "${DOWNLOAD_URL}" ] || [[ "${DOWNLOAD_URL}" == *"error"* ]]; then
+        python3 -m pip install --disable-pip-version-check --quiet google-api-python-client google-auth >&2 || true
+        # upload_gdrive.py chỉ in link ra stdout, tiến trình và lỗi ra stderr
+        DOWNLOAD_URL=$(python3 "${HERE}/scripts/upload_gdrive.py" "${FINAL_ZIP}") || DOWNLOAD_URL=""
+        if [[ "${DOWNLOAD_URL}" != https://* ]]; then
             warn "Google Drive upload gặp sự cố, fallback sang PixelDrain..."
-            UPLOAD_RES=$(curl -s -T "${FINAL_ZIP}" https://pixeldrain.com/api/file/ || true)
-            FILE_ID=$(echo "${UPLOAD_RES}" | jq -r '.id // empty')
-            [ -n "${FILE_ID}" ] && DOWNLOAD_URL="https://pixeldrain.com/u/${FILE_ID}"
+            DOWNLOAD_URL=$(upload_pixeldrain)
         fi
         ;;
     gofile)
-        SERVER=$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name')
-        if [ -n "${SERVER}" ] && [ "${SERVER}" != "null" ]; then
-            UPLOAD_RES=$(curl -F "file=@${FINAL_ZIP}" "https://${SERVER}.gofile.io/contents/uploadFile")
-            DOWNLOAD_URL=$(echo "${UPLOAD_RES}" | jq -r '.data.downloadPage')
-            echo "::notice title=Download Link::${DOWNLOAD_URL}"
-            echo "ROM Link: ${DOWNLOAD_URL}"
-        else
-            warn "GoFile bận, chuyển sang PixelDrain..."
-            UPLOAD_RES=$(curl -s -T "${FINAL_ZIP}" https://pixeldrain.com/api/file/)
-            FILE_ID=$(echo "${UPLOAD_RES}" | jq -r '.id')
-            DOWNLOAD_URL="https://pixeldrain.com/u/${FILE_ID}"
+        DOWNLOAD_URL=$(upload_gofile)
+        if [ -z "${DOWNLOAD_URL}" ]; then
+            warn "GoFile upload thất bại, chuyển sang PixelDrain..."
+            DOWNLOAD_URL=$(upload_pixeldrain)
         fi
         ;;
     pixeldrain)
-        UPLOAD_RES=$(curl -s -T "${FINAL_ZIP}" https://pixeldrain.com/api/file/)
-        FILE_ID=$(echo "${UPLOAD_RES}" | jq -r '.id')
-        DOWNLOAD_URL="https://pixeldrain.com/u/${FILE_ID}"
-        echo "::notice title=Download Link::${DOWNLOAD_URL}"
-        echo "ROM Link: ${DOWNLOAD_URL}"
+        DOWNLOAD_URL=$(upload_pixeldrain)
         ;;
     release)
         TAG="port-$(date +'%Y%m%d-%H%M%S')"
-        gh release create "${TAG}" "${FINAL_ZIP}" --title "HyperOS Port Xiaomi ${TAG}" --notes "Automated Port Build"
-        DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY:-Kanade1102/HyperOS_OnePlus}/releases/tag/${TAG}"
+        if gh release create "${TAG}" "${FINAL_ZIP}" --title "HyperOS Port Xiaomi ${TAG}" --notes "Automated Port Build" >&2; then
+            DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY:-Kanade1102/HyperOS_OnePlus}/releases/tag/${TAG}"
+        fi
+        ;;
+    *)
+        warn "UPLOAD_METHOD không hợp lệ: ${UPLOAD_METHOD}"
         ;;
 esac
 
-[ -n "${DOWNLOAD_URL}" ] && echo "${DOWNLOAD_URL}" > "${HERE}/build_info/output_url.txt"
+[ -n "${DOWNLOAD_URL}" ] || error "Upload ROM thất bại (${UPLOAD_METHOD}). File vẫn nằm tại ${FINAL_ZIP}"
+echo "::notice title=Download Link::${DOWNLOAD_URL}"
+echo "ROM Link: ${DOWNLOAD_URL}"
+echo "${DOWNLOAD_URL}" > "${HERE}/build_info/output_url.txt"
 
 log "Hoàn tất Port HyperOS cho Xiaomi!"

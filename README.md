@@ -49,7 +49,7 @@ Vào tab **Actions → HyperOS Port for Xiaomi → Run workflow**, điền:
 | `DONOR_URL` | Link ROM HyperOS Donor |
 | `BUILD_TARGET` | `full` hoặc `dsu` |
 | `UPLOAD_METHOD` | `gdrive`, `gofile`, `pixeldrain`, `release` |
-| `FS_TYPE` | `erofs` (mặc định) hoặc `ext4` |
+| `FS_TYPE` | `erofs` (ext4 tạm thời chưa hỗ trợ khi repack) |
 | `SUPER_SIZE`, `SUPER_GROUP` | Kích thước và group của `super` (chỉ dùng cho Full ROM) |
 
 Secrets cần cho upload Google Drive: `GDRIVE_FOLDER_ID` và

@@ -22,13 +22,12 @@ on:
         default: "qti_dynamic_partitions_a"
         type: string
       FS_TYPE:
-        description: "Định dạng đóng gói phân vùng (erofs hoặc ext4)"
+        description: "Định dạng đóng gói phân vùng (hiện chỉ hỗ trợ erofs)"
         required: false
         default: "erofs"
         type: choice
         options:
           - erofs
-          - ext4
       BUILD_TARGET:
         description: "Loại ROM đóng gói (full: toàn bộ phân vùng, dsu: chỉ system, system_ext, product donor + vendor, odm stock)"
         required: false
