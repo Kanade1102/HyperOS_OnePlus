@@ -194,7 +194,9 @@ unpack_img() {
     fi
 
     if [ "${status}" = "failed" ]; then
-        if 7z x -y "${img}" -o"${out}" >/dev/null 2>&1; then
+        # ext4: 7z không tạo thư mục <part>/ và config/ như extract.erofs nên tự tạo layout giống nhau
+        mkdir -p "${out}/${part_name}"
+        if 7z x -y "${img}" -o"${out}/${part_name}" >/dev/null 2>&1; then
             status="7z"
         fi
     fi
@@ -259,14 +261,18 @@ for bprop in ${DONOR_BUILD_PROPS}; do
     fi
 done
 log "  [*] Nhận diện hệ điều hành Donor: HOS4_DONOR_DETECTED=${HOS4_DONOR_DETECTED}"
+# Gốc nội dung image sau khi extract.erofs: <thư mục unpack>/<tên phân vùng>/
+STOCK_SYSEXT_ROOT="${WORKDIR}/stock/unpacked/system_ext/system_ext"
+STOCK_PRODUCT_ROOT="${WORKDIR}/stock/unpacked/product/product"
+STOCK_VENDOR_ROOT="${WORKDIR}/stock/unpacked/vendor/vendor"
+DONOR_SYS_ROOT="${WORKDIR}/donor/unpacked/system/system"
+DONOR_SYSEXT_ROOT="${WORKDIR}/donor/unpacked/system_ext/system_ext"
+DONOR_PRODUCT_ROOT="${WORKDIR}/donor/unpacked/product/product"
+
 # 4.1 Copy VNDK APEX
 log "--- [4.1] Xử lý đồng bộ toàn bộ VNDK APEX (Full Versions) ---"
-STOCK_APEX=$(find "${WORKDIR}/stock/unpacked/system_ext" -type d -name "apex" 2>/dev/null | head -n 1)
-[ -z "${STOCK_APEX}" ] && STOCK_APEX=$(find "${WORKDIR}/stock" -type d -name "apex" 2>/dev/null | head -n 1)
-
-DONOR_APEX=$(find "${WORKDIR}/donor/unpacked/system_ext" -type d -name "apex" 2>/dev/null | head -n 1)
-[ -z "${DONOR_APEX}" ] && DONOR_APEX="${WORKDIR}/donor/unpacked/system_ext/system_ext/apex"
-[ ! -d "${DONOR_APEX}" ] && DONOR_APEX="${WORKDIR}/donor/unpacked/system_ext/apex"
+STOCK_APEX="${STOCK_SYSEXT_ROOT}/apex"
+DONOR_APEX="${DONOR_SYSEXT_ROOT}/apex"
 
 if [ -n "${STOCK_APEX}" ] && [ -d "${STOCK_APEX}" ]; then
     mkdir -p "${DONOR_APEX}"
@@ -305,7 +311,7 @@ fi
 
 # Fallback nếu chưa nhận diện được VNDK version từ APEX
 if [ "${VNDK_VERSION_NUM}" -eq 99 ]; then
-    STOCK_VENDOR_PROP=$(find "${WORKDIR}/stock/unpacked/vendor" -type f -name "build.prop" 2>/dev/null | head -n 1)
+    STOCK_VENDOR_PROP="${STOCK_VENDOR_ROOT}/build.prop"
     if [ -f "${STOCK_VENDOR_PROP}" ]; then
         local prop_vndk
         prop_vndk=$(grep -E "^ro\.vndk\.version=" "${STOCK_VENDOR_PROP}" | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
@@ -319,14 +325,8 @@ if [ "${VNDK_VERSION_NUM}" -eq 99 ]; then
 fi
 # 4.2 Copy Device Features & Display Config
 log "--- [4.2] Đồng bộ Device Features & Display Config ---"
-STOCK_FEAT_DIR=$(find "${WORKDIR}/stock/unpacked/product" -type d -name "device_features" 2>/dev/null | head -n 1)
-[ -z "${STOCK_FEAT_DIR}" ] && STOCK_FEAT_DIR=$(find "${WORKDIR}/stock" -type d -name "device_features" 2>/dev/null | head -n 1)
-
-DONOR_FEAT_DIR=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "device_features" 2>/dev/null | head -n 1)
-if [ -z "${DONOR_FEAT_DIR}" ]; then
-    DONOR_PROD_ETC=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "etc" 2>/dev/null | head -n 1)
-    [ -n "${DONOR_PROD_ETC}" ] && DONOR_FEAT_DIR="${DONOR_PROD_ETC}/device_features"
-fi
+STOCK_FEAT_DIR="${STOCK_PRODUCT_ROOT}/etc/device_features"
+DONOR_FEAT_DIR="${DONOR_PRODUCT_ROOT}/etc/device_features"
 
 if [ -n "${STOCK_FEAT_DIR}" ] && [ -d "${STOCK_FEAT_DIR}" ] && [ -n "${DONOR_FEAT_DIR}" ]; then
     log "  [+] Đồng bộ device_features (${STOCK_FEAT_DIR} -> ${DONOR_FEAT_DIR}):"
@@ -348,14 +348,8 @@ else
 fi
 
 for dcfg in displayconfig display_config; do
-    STOCK_DISP_DIR=$(find "${WORKDIR}/stock/unpacked/product" -type d -name "${dcfg}" 2>/dev/null | head -n 1)
-    [ -z "${STOCK_DISP_DIR}" ] && STOCK_DISP_DIR=$(find "${WORKDIR}/stock" -type d -name "${dcfg}" 2>/dev/null | head -n 1)
-
-    DONOR_DISP_DIR=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "${dcfg}" 2>/dev/null | head -n 1)
-    if [ -z "${DONOR_DISP_DIR}" ]; then
-        DONOR_PROD_ETC=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "etc" 2>/dev/null | head -n 1)
-        [ -n "${DONOR_PROD_ETC}" ] && DONOR_DISP_DIR="${DONOR_PROD_ETC}/${dcfg}"
-    fi
+    STOCK_DISP_DIR="${STOCK_PRODUCT_ROOT}/etc/${dcfg}"
+    DONOR_DISP_DIR="${DONOR_PRODUCT_ROOT}/etc/${dcfg}"
 
     if [ -n "${STOCK_DISP_DIR}" ] && [ -d "${STOCK_DISP_DIR}" ] && [ -n "${DONOR_DISP_DIR}" ]; then
         log "  [+] Đồng bộ ${dcfg} (${STOCK_DISP_DIR} -> ${DONOR_DISP_DIR}):"
@@ -377,29 +371,62 @@ done
 
 # 4.3 Đồng bộ Camera từ Stock sang Donor (MiuiCamera / Camera)
 log "--- [4.3] Đồng bộ Camera từ Stock sang Donor ---"
-STOCK_CAM_DIR=$(find "${WORKDIR}/stock/unpacked" -type d \( -name "MiuiCamera" -o -name "Camera" \) 2>/dev/null | head -n 1)
-if [ -n "${STOCK_CAM_DIR}" ] && [ -d "${STOCK_CAM_DIR}" ]; then
-    local cam_name
+STOCK_CAM_DIR=""
+for cam_name in MiuiCamera Camera; do
+    if [ -d "${STOCK_PRODUCT_ROOT}/priv-app/${cam_name}" ]; then
+        STOCK_CAM_DIR="${STOCK_PRODUCT_ROOT}/priv-app/${cam_name}"
+        break
+    fi
+done
+if [ -n "${STOCK_CAM_DIR}" ]; then
     cam_name=$(basename "${STOCK_CAM_DIR}")
-    DONOR_CAM_DIR=$(find "${WORKDIR}/donor/unpacked" -type d -name "${cam_name}" 2>/dev/null | head -n 1)
-    if [ -z "${DONOR_CAM_DIR}" ]; then
-        DONOR_PRIV_APP=$(find "${WORKDIR}/donor/unpacked/product" -type d -name "priv-app" 2>/dev/null | head -n 1)
-        [ -z "${DONOR_PRIV_APP}" ] && DONOR_PRIV_APP=$(find "${WORKDIR}/donor/unpacked/system" -type d -name "priv-app" 2>/dev/null | head -n 1)
-        [ -n "${DONOR_PRIV_APP}" ] && DONOR_CAM_DIR="${DONOR_PRIV_APP}/${cam_name}"
-    fi
-    if [ -n "${DONOR_CAM_DIR}" ]; then
-        log "  [+] Đồng bộ Camera (${STOCK_CAM_DIR} -> ${DONOR_CAM_DIR})..."
-        rm -rf "${DONOR_CAM_DIR}"
-        mkdir -p "${DONOR_CAM_DIR}"
-        cp -r -a "${STOCK_CAM_DIR}/"* "${DONOR_CAM_DIR}/" 2>/dev/null || true
-        log "  [✓] Hoàn tất đồng bộ Camera từ Stock: ${cam_name}"
-        CAMERA_COPIED="${cam_name}"
-    else
-        warn "  [!] Không xác định được thư mục đích cho Camera trong Donor!"
-    fi
+    DONOR_CAM_DIR="${DONOR_PRODUCT_ROOT}/priv-app/${cam_name}"
+    log "  [+] Đồng bộ Camera (${STOCK_CAM_DIR} -> ${DONOR_CAM_DIR})..."
+    rm -rf "${DONOR_CAM_DIR}"
+    mkdir -p "${DONOR_CAM_DIR}"
+    cp -r -a "${STOCK_CAM_DIR}/"* "${DONOR_CAM_DIR}/" 2>/dev/null || true
+    log "  [✓] Hoàn tất đồng bộ Camera từ Stock: ${cam_name}"
+    CAMERA_COPIED="${cam_name}"
 else
     warn "  [!] Không tìm thấy thư mục Camera/MiuiCamera trong Stock!"
 fi
+
+# 4.4 Force init set permissive (luôn áp dụng cho cả system và vendor)
+log "--- [4.4] Force init set permissive (system + vendor) ---"
+PERMISSIVE_RC='on early-init
+    write /sys/fs/selinux/enforce 0
+
+on init
+    write /sys/fs/selinux/enforce 0
+
+on post-fs
+    write /sys/fs/selinux/enforce 0'
+PERMISSIVE_APPLIED=()
+
+# extract.erofs đặt nội dung image ở <thư mục unpack>/<tên phân vùng>/
+DONOR_SYS_ROOT="${WORKDIR}/donor/unpacked/system/system"
+for init_dir in "${DONOR_SYS_ROOT}/system/etc/init" "${DONOR_SYS_ROOT}/etc/init"; do
+    if [ -d "${init_dir}" ]; then
+        printf '%s\n' "${PERMISSIVE_RC}" > "${init_dir}/permissive.rc"
+        log "  [+] Tạo ${init_dir#"${WORKDIR}"/}/permissive.rc"
+        PERMISSIVE_APPLIED+=("system")
+        break
+    fi
+done
+for rc_file in "${DONOR_SYS_ROOT}/system/etc/init/hw/init.rc" "${DONOR_SYS_ROOT}/etc/init/hw/init.rc"; do
+    if [ -f "${rc_file}" ] && ! grep -q "write /sys/fs/selinux/enforce 0" "${rc_file}"; then
+        printf '\n%s\n' "${PERMISSIVE_RC}" >> "${rc_file}"
+        log "  [+] Thêm lệnh permissive vào ${rc_file#"${WORKDIR}"/}"
+    fi
+done
+
+STOCK_VENDOR_ROOT="${WORKDIR}/stock/unpacked/vendor/vendor"
+if [ -d "${STOCK_VENDOR_ROOT}/etc/init" ]; then
+    printf '%s\n' "${PERMISSIVE_RC}" > "${STOCK_VENDOR_ROOT}/etc/init/permissive.rc"
+    log "  [+] Tạo vendor/etc/init/permissive.rc"
+    PERMISSIVE_APPLIED+=("vendor")
+fi
+[ ${#PERMISSIVE_APPLIED[@]} -eq 0 ] && warn "  [!] Không tìm thấy thư mục etc/init để thêm permissive.rc"
 
 # 4.4 Áp dụng Patch MIO-KITCHEN (Chỉ áp dụng khi DONOR là HyperOS 4 VÀ VNDK <= 32)
 log "--- [4.4] Kiểm tra điều kiện áp dụng Patch MIO-KITCHEN (Donor HyperOS 4 + VNDK <= 32) ---"
@@ -410,7 +437,7 @@ if [ "${HOS4_DONOR_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; th
     log "  [>>>] Thỏa mãn điều kiện (Donor là HyperOS 4 & VNDK <= 32)! Bắt đầu áp dụng MIO-KITCHEN Patchset cho framework và vendor..."
 
     # 4.3.1 Cập nhật system_ext VINTF manifest khai báo đầy đủ các version VNDK để tránh mismatch FCM
-    DONOR_SYS_EXT_VINTF=$(find "${WORKDIR}/donor/unpacked/system_ext" -type f -path "*/etc/vintf/manifest.xml" 2>/dev/null | head -n 1)
+    DONOR_SYS_EXT_VINTF="${DONOR_SYSEXT_ROOT}/etc/vintf/manifest.xml"
     if [ -f "${DONOR_SYS_EXT_VINTF}" ]; then
         for ver in "${VNDK_VERSIONS[@]}"; do
             if [ "${ver}" -le 32 ]; then
@@ -423,51 +450,8 @@ if [ "${HOS4_DONOR_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ]; th
         done
     fi
 
-    # 4.4.2 Force init set permissive (write /sys/fs/selinux/enforce 0)
-    log "  [+] Cấu hình force init set permissive..."
-    local init_rc_found=false
-    while IFS= read -r rc_file; do
-        if [ -n "${rc_file}" ] && [ -f "${rc_file}" ]; then
-            if ! grep -q "write /sys/fs/selinux/enforce 0" "${rc_file}"; then
-                log "  [+] Thêm lệnh force permissive vào ${rc_file}..."
-                cat << 'EOF' >> "${rc_file}"
-
-on early-init
-    write /sys/fs/selinux/enforce 0
-
-on init
-    write /sys/fs/selinux/enforce 0
-
-on post-fs
-    write /sys/fs/selinux/enforce 0
-EOF
-                init_rc_found=true
-            fi
-        fi
-    done < <(find "${WORKDIR}/donor/unpacked/system" -type f \( -path "*/etc/init/hw/init.rc" -o -name "init.rc" \) 2>/dev/null)
-
-    DONOR_SYS_ETC_INIT=$(find "${WORKDIR}/donor/unpacked/system" -type d -path "*/etc/init" ! -path "*/hw*" 2>/dev/null | head -n 1)
-    if [ -n "${DONOR_SYS_ETC_INIT}" ] && [ -d "${DONOR_SYS_ETC_INIT}" ]; then
-        log "  [+] Tạo ${DONOR_SYS_ETC_INIT}/permissive.rc..."
-        cat << 'EOF' > "${DONOR_SYS_ETC_INIT}/permissive.rc"
-on early-init
-    write /sys/fs/selinux/enforce 0
-
-on init
-    write /sys/fs/selinux/enforce 0
-
-on post-fs
-    write /sys/fs/selinux/enforce 0
-EOF
-        init_rc_found=true
-    fi
-
-    if [ "${init_rc_found}" = "true" ]; then
-        log "  [✓] Đã kích hoạt lệnh force init set permissive."
-        HOS4_PATCHES_APPLIED+=("INIT_FORCE_PERMISSIVE")
-    fi
     # 4.3.3 Áp dụng Vendor Fixes từ vendor_changes_report (MIO-KITCHEN)
-    STOCK_VENDOR_DIR="${WORKDIR}/stock/unpacked/vendor"
+    STOCK_VENDOR_DIR="${STOCK_VENDOR_ROOT}"
     if [ -d "${STOCK_VENDOR_DIR}" ]; then
         log "  [+] Donor là HyperOS 4 -> Áp dụng Vendor Fixes từ MIO-KITCHEN (vendor_changes_report)..."
         # 1. Bật ClearKey CAS HAL service
@@ -523,43 +507,23 @@ EOF
 EOF
             HOS4_PATCHES_APPLIED+=("VENDOR_CONSUMER_IR")
         fi
-
-        # 9. Force init set permissive in vendor init rc scripts
-        local vendor_init_dir="${STOCK_VENDOR_DIR}/etc/init"
-        if [ -d "${vendor_init_dir}" ]; then
-            log "  [+] Thêm permissive.rc vào vendor/etc/init/..."
-            cat << 'EOF' > "${vendor_init_dir}/permissive.rc"
-on early-init
-    write /sys/fs/selinux/enforce 0
-
-on init
-    write /sys/fs/selinux/enforce 0
-
-on post-fs
-    write /sys/fs/selinux/enforce 0
-EOF
-            HOS4_PATCHES_APPLIED+=("VENDOR_FORCE_PERMISSIVE")
-        fi
         log "  [✓] Hoàn tất áp dụng các bản vá Vendor."
     fi
 else
     log "  [i] Bỏ qua MIO-KITCHEN Patchset (Không thỏa mãn: yêu cầu Donor phải là HyperOS 4 và VNDK <= 32)."
 fi
 
-# 4.5 Cập nhật phân quyền
+# 4.5 Cập nhật phân quyền (quyền thật trong image lấy từ fs_config khi repack)
 log "--- [4.5] Cập nhật phân quyền file hệ thống (Permissions Fix) ---"
 for part in system system_ext product; do
-    target_dir="${WORKDIR}/donor/unpacked/${part}"
+    target_dir="${WORKDIR}/donor/unpacked/${part}/${part}"
     if [ -d "${target_dir}" ]; then
         log "  [+] Cập nhật quyền cho phân vùng ${part}:"
-        log "      - Đặt quyền thư mục (chmod 755)..."
         find "${target_dir}" -type d -exec chmod 755 {} + 2>/dev/null || true
-        log "      - Đặt quyền tệp tin (chmod 644)..."
         find "${target_dir}" -type f -exec chmod 644 {} + 2>/dev/null || true
-        if [ -d "${target_dir}/bin" ]; then
-            log "      - Cấp quyền thực thi thư mục bin (chmod 755)..."
-            chmod -R 755 "${target_dir}/bin" 2>/dev/null || true
-        fi
+        for bin_dir in "${target_dir}/bin" "${target_dir}/system/bin"; do
+            [ -d "${bin_dir}" ] && chmod -R 755 "${bin_dir}" 2>/dev/null || true
+        done
         log "  [✓] Hoàn tất phân quyền cho ${part}."
         PERM_RESULT+=("${part}")
     else
@@ -571,6 +535,7 @@ mkdir -p "${HERE}/build_info"
 {
     echo "VNDK: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
     echo "HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
+    echo "Permissive: ${PERMISSIVE_APPLIED[*]:-None}"
     echo "Camera: ${CAMERA_COPIED}"
     echo "Features: ${FEATURES_COPIED[*]:-None}"
     echo "Display: ${DISPLAY_COPIED[*]:-None}"
@@ -581,6 +546,7 @@ log "=========================================================="
 log "[✓] Tổng kết trạng thái chỉnh sửa ROM (Patch Summary):"
 log "    • VNDK APEX: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
 log "    • HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
+log "    • Force Permissive: ${PERMISSIVE_APPLIED[*]:-None}"
 log "    • Camera: ${CAMERA_COPIED}"
 log "    • Device Features: ${FEATURES_COPIED[*]:-None}"
 log "    • Display Config: ${DISPLAY_COPIED[*]:-None}"
@@ -596,50 +562,49 @@ log "=== BƯỚC 5: ĐÓNG GÓI LẠI PHÂN VÙNG (${FS_TYPE}) ==="
 notify_stage "pack"
 mkdir -p "${WORKDIR}/repacked"
 
+# repack_partition <thư mục unpack> <tên phân vùng> <file .img đầu ra>
+# Thư mục unpack theo cấu trúc của extract.erofs: <dir>/<part>/ là nội dung image,
+# <dir>/config/ chứa <part>_fs_config và <part>_file_contexts.
 repack_partition() {
-    local part="$1"
-    local src_dir="${WORKDIR}/donor/unpacked/${part}"
-    local out_img="${WORKDIR}/repacked/${part}.img"
+    local work="$1"
+    local part="$2"
+    local out_img="$3"
+    local src_dir="${work}/${part}"
+    local fs_config="${work}/config/${part}_fs_config"
+    local file_contexts="${work}/config/${part}_file_contexts"
 
     [ -d "${src_dir}" ] || error "Thư mục ${src_dir} không tồn tại để đóng gói ${part}!"
 
+    # Bổ sung fs_config/file_contexts cho các file mới thêm (VNDK, camera, permissive.rc...)
+    python3 "${HERE}/lib/erofs_config.py" sync "${work}" "${part}" >&2
+
     log "Đóng gói ${part}.img..."
+    rm -f "${out_img}"
     if [ "${FS_TYPE}" == "erofs" ]; then
-        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "--mount-point=/${part}" "${out_img}" "${src_dir}" 2>/dev/null || \
-        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "${out_img}" "${src_dir}" 2>/dev/null || \
-        mkfs.erofs -zlz4hc,0 -T 1230768000 "--mount-point=/${part}" "${out_img}" "${src_dir}"
+        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 \
+            "--mount-point=/${part}" \
+            "--product-out=${work}" \
+            "--fs-config-file=${fs_config}" \
+            "--file-contexts=${file_contexts}" \
+            "${out_img}" "${src_dir}"
     else
-        local dir_size
+        local dir_size img_size
         dir_size=$(du -sb "${src_dir}" | cut -f1)
-        local img_size=$(( dir_size + 64 * 1024 * 1024 ))
+        img_size=$(( dir_size + 64 * 1024 * 1024 ))
         truncate -s "${img_size}" "${out_img}"
         mke2fs -O ^has_journal -m 0 -F -t ext4 "${out_img}" >/dev/null 2>&1
         e2cp -a "${src_dir}/." "${out_img}:/" >/dev/null 2>&1 || true
     fi
+    [ -s "${out_img}" ] || error "Đóng gói ${part}.img thất bại!"
 }
 
-repack_partition "system"
-repack_partition "system_ext"
-repack_partition "product"
+repack_partition "${WORKDIR}/donor/unpacked/system" "system" "${WORKDIR}/repacked/system.img"
+repack_partition "${WORKDIR}/donor/unpacked/system_ext" "system_ext" "${WORKDIR}/repacked/system_ext.img"
+repack_partition "${WORKDIR}/donor/unpacked/product" "product" "${WORKDIR}/repacked/product.img"
 
-# Nếu Donor là HyperOS 4 và có vá Vendor, repack lại vendor.img
-if [ "${HOS4_DONOR_DETECTED}" = "true" ] && [ "${VNDK_VERSION_NUM}" -le 32 ] && [ -d "${WORKDIR}/stock/unpacked/vendor" ]; then
-    log "Đóng gói lại vendor.img sau khi vá (Donor HyperOS 4)..."
-    if [ "${FS_TYPE}" == "erofs" ]; then
-        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "--mount-point=/vendor" "${WORKDIR}/repacked/vendor.img" "${WORKDIR}/stock/unpacked/vendor" 2>/dev/null || \
-        mkfs.erofs --quiet -zlz4hc,0 -T 1230768000 "${WORKDIR}/repacked/vendor.img" "${WORKDIR}/stock/unpacked/vendor" 2>/dev/null || \
-        mkfs.erofs -zlz4hc,0 -T 1230768000 "--mount-point=/vendor" "${WORKDIR}/repacked/vendor.img" "${WORKDIR}/stock/unpacked/vendor"
-    else
-        local dir_size
-        dir_size=$(du -sb "${WORKDIR}/stock/unpacked/vendor" | cut -f1)
-        local img_size=$(( dir_size + 64 * 1024 * 1024 ))
-        truncate -s "${img_size}" "${WORKDIR}/repacked/vendor.img"
-        mke2fs -O ^has_journal -m 0 -F -t ext4 "${WORKDIR}/repacked/vendor.img" >/dev/null 2>&1
-        e2cp -a "${WORKDIR}/stock/unpacked/vendor/." "${WORKDIR}/repacked/vendor.img}:/" >/dev/null 2>&1 || true
-    fi
-    # Dùng vendor.img vừa repack thay cho stock vendor gốc
-    mv -f "${WORKDIR}/repacked/vendor.img" "${STOCK_EXT}/vendor.img"
-fi
+# vendor luôn có permissive.rc (và patch HyperOS 4 nếu đủ điều kiện) nên luôn đóng gói lại
+repack_partition "${WORKDIR}/stock/unpacked/vendor" "vendor" "${WORKDIR}/repacked/vendor.img"
+mv -f "${WORKDIR}/repacked/vendor.img" "${STOCK_EXT}/vendor.img"
 
 # Dọn dẹp thư mục unpack để tiết kiệm dung lượng
 rm -rf "${WORKDIR}/donor/unpacked" "${WORKDIR}/stock/unpacked" 2>/dev/null || true
@@ -798,7 +763,7 @@ detect_codename() {
     local default_name="$3"
 
     local prop_dev
-    prop_dev=$(grep -h -E "^ro\.(product\.(vendor|system|product)\.device|vendor\.product\.device)=" "${prop_dir}"/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
+    prop_dev=$(grep -h -E "^ro\.(product\.(vendor|system|product)\.device|vendor\.product\.device)=" "${prop_dir}"/*/*/build.prop "${prop_dir}"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '\r\n ' || echo "")
     if [ -n "${prop_dev}" ]; then
         echo "${prop_dev}" | tr '[:upper:]' '[:lower:]'
         return
@@ -825,7 +790,7 @@ HOS_VER="HyperOS"
 if [ "${HOS4_DONOR_DETECTED}" = "true" ]; then
     HOS_VER="HyperOS4"
 else
-    DONOR_INCREMENTAL=$(grep -h -E "^ro\.build\.version\.incremental=" "${WORKDIR}/donor/unpacked"/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 || echo "${DONOR_URL}")
+    DONOR_INCREMENTAL=$(grep -h -E "^ro\.build\.version\.incremental=" "${WORKDIR}/donor/unpacked"/*/*/build.prop "${WORKDIR}/donor/unpacked"/*/*/etc/build.prop 2>/dev/null | head -n 1 | cut -d'=' -f2 || echo "${DONOR_URL}")
     VER_NUM=$(echo "${DONOR_INCREMENTAL}" | grep -o -E 'OS[0-9]+' | head -n 1 | tr -d 'OS' || echo "")
     if [ -n "${VER_NUM}" ]; then
         HOS_VER="HyperOS${VER_NUM}"

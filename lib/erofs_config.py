@@ -102,7 +102,7 @@ def sync_config(work, part):
 
     ensure("", True)
     for root, dirs, files in os.walk(part_dir):
-        relbase = os.path.relpath(root, part_dir)
+        relbase = os.path.relpath(root, part_dir).replace(os.sep, "/")
         relbase = "" if relbase == "." else relbase
         for d in sorted(dirs):
             ensure((relbase + "/" + d) if relbase else d, True)

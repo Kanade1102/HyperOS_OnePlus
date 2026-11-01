@@ -1,229 +1,85 @@
-# HyperOS port for OnePlus
+# HyperOS Port for Xiaomi
 
-An auto-porter that builds a HyperOS ROM for OnePlus phones. It supports
-**HyperOS 2, 3 and 4** as the donor and combines it with a OnePlus stock ROM:
+Tự động port HyperOS từ một máy Xiaomi (Donor) sang một máy Xiaomi khác (Stock).
+Chạy trên GitHub Actions hoặc máy Linux x86_64.
 
-- `vendor` and `odm` come from the **OnePlus stock ROM**, so the hardware stack
-  stays OnePlus.
-- `system`, `system_ext` and `product` come from the **HyperOS donor**, with
-  `mi_ext` merged in.
+> **Lưu ý:** tự chịu rủi ro khi flash. Luôn giữ đường vào fastboot/recovery và
+> sao lưu dữ liệu trước.
 
-The output is a DEFLATE level-5 compressed zip containing `system.img`,
-`system_ext.img`, `product.img`, `vendor.img` and `odm.img`. Level 5 is medium
-compression, not a guaranteed 50% size reduction.
+## Phân vùng lấy từ đâu
 
-It runs the same way locally or from GitHub Actions. The device-specific values
-(FOD geometry, resolution, density, marketname, camera) live in `devices/`, so
-adding a device is a config file, not a code change.
+| Nguồn | Phân vùng |
+|-------|-----------|
+| Donor (HyperOS) | `system`, `system_ext`, `product` (đã chỉnh sửa) |
+| Stock (máy của bạn) | `vendor`, `odm`, `vendor_dlkm`, `system_dlkm`, `mi_ext` và firmware (`boot`, `vendor_boot`, `dtbo`, `vbmeta*`, `modem`...) |
 
-> **Disclaimer:** use this at your own risk. I am **not responsible** for any
-> issues, data loss, or bricked phones that result from flashing these builds.
-> Keep a working recovery/fastboot path and a backup before you flash.
+## Các bước script thực hiện
 
-## Supported Devices
+1. Tải ROM Stock và Donor (Recovery/Fastboot zip, tgz hoặc `payload.bin`).
+2. Trích xuất các image cần dùng.
+3. Unpack `system_ext`, `product`, `vendor` của Stock và `system`, `system_ext`,
+   `product` của Donor.
+4. Chỉnh sửa Donor:
+   - Copy toàn bộ `com.android.vndk.v*` từ Stock sang `system_ext/apex`.
+   - Thay `product/etc/device_features` và `displayconfig` bằng bản của Stock
+     (xóa bản của Donor).
+   - Thay `MiuiCamera` bằng bản của Stock.
+   - Thêm `permissive.rc` (`write /sys/fs/selinux/enforce 0`) vào system và vendor.
+   - Nếu Donor là HyperOS 4 và VNDK của Stock ≤ 32: khai báo VNDK trong
+     `system_ext/etc/vintf/manifest.xml` và áp các bản vá vendor từ MIO-KITCHEN.
+5. Bổ sung `fs_config`/`file_contexts` cho file mới (`lib/erofs_config.py`) rồi
+   đóng gói lại `system`, `system_ext`, `product`, `vendor`.
+6. Đóng gói kết quả:
+   - **Full ROM:** gộp vào `super.img` bằng `lpmake`, nén `super.zst`, kèm firmware
+     Stock và `flash_all.bat` / `flash_all.sh`.
+   - **DSU ROM:** chỉ 5 file `system.img`, `system_ext.img`, `product.img`,
+     `vendor.img`, `odm.img`.
+7. Nén zip và upload (Google Drive, mặc định có PixelDrain dự phòng).
 
-| Device | Codename | Status |
-|--------|----------|--------|
-| **OnePlus 13** | `PJZ110` | ✅ Fully Supported |
-| **OnePlus 15** | `PLK110` | ⚠️ Supported but untested |
+Tên file đầu ra: `HyperOS<bản>_<stock>_<donor>.zip` hoặc
+`HyperOS<bản>DSU_<stock>_<donor>.zip`, ví dụ `HyperOS3DSU_ziyi_annibale.zip`.
 
-## Requirements
+## Chạy trên GitHub Actions
 
-Linux x86_64.
+Vào tab **Actions → HyperOS Port for Xiaomi → Run workflow**, điền:
+
+| Input | Ý nghĩa |
+|-------|---------|
+| `STOCK_URL` | Link ROM Stock của máy bạn |
+| `DONOR_URL` | Link ROM HyperOS Donor |
+| `BUILD_TARGET` | `full` hoặc `dsu` |
+| `UPLOAD_METHOD` | `gdrive`, `gofile`, `pixeldrain`, `release` |
+| `FS_TYPE` | `erofs` (mặc định) hoặc `ext4` |
+| `SUPER_SIZE`, `SUPER_GROUP` | Kích thước và group của `super` (chỉ dùng cho Full ROM) |
+
+Secrets cần cho upload Google Drive: `GDRIVE_FOLDER_ID` và
+`GOOGLE_OAUTH_CREDENTIALS_JSON` (hoặc `GOOGLE_SERVICE_ACCOUNT_JSON`). Xem
+[docs/drive-upload-setup.md](docs/drive-upload-setup.md).
+
+Thông báo tiến trình qua Telegram dùng secrets `TELEGRAM_BOT_TOKEN` và
+`TELEGRAM_CHANNEL_ID`. File log chỉ được gửi khi build lỗi.
+
+## Chạy trên máy Linux
 
 ```bash
 ./requirements.sh
+./port.sh --stock <stock-rom> --donor <donor-rom> [--target full|dsu] [--upload gdrive]
 ```
 
-This installs the dependencies on Arch, Debian, Ubuntu and Fedora and fetches
-`payload-dumper-rust`. If it can't be fetched, the porter falls back to a
-built-in Python payload extractor, so it still works offline.
+File zip nằm trong `out/`.
 
-## Local build
+## Kiểm tra
 
 ```bash
-./port.sh --stock <oneplus-stock> --hyperos <hyperos-rom>
+python -m unittest discover -s tests
 ```
-
-The target is detected from the OnePlus stock `vendor`/`odm` properties. A
-verified folder under `devices/` is preferred. If none matches, the porter
-creates an in-memory automatic profile from the stock model, codename, density,
-market name and FOD props, then continues the build. `--device` remains an
-optional manual override (for example, `OnePlus13`).
-`--stock` and `--hyperos` accept a URL, a ZIP/tar/tgz ROM, `payload.bin`, a
-raw/sparse/split super image, or a ROM directory. Archives are detected by
-content, fully unpacked first, then scanned recursively for `super.img`
-(for example, `hyperos/super/super.img`). Without super, a nested `payload.bin`
-is used; loose partition images still work. Drive file links use confirmation-aware
-downloading; HTML error/quota pages fail clearly rather than becoming fake ZIPs.
-The finished zip lands in `out/`.
-
-Stock processing keeps only `vendor`, `odm`, `my_manifest`, and `my_product`;
-stock `system` / `system_ext` / `product` are not extracted. Actions reuses
-these probe components, deletes temporary stock ZIP/payload caches, then starts
-the donor download. Donor archives/super trees and unpacked input images are
-released as soon as their components are consumed. User-supplied originals are
-preserved; `--keep-work` keeps assembled trees, not redundant download caches.
-
-HyperOS 4 builds replace the donor `product/priv-app/MIUIFindDeviceCN` APK from
-[the setup-fix Drive folder](https://drive.google.com/drive/folders/1q-KLP7JYF5kAxNzBfLjoPtr34GXtdJqo),
-remove stale `oat`, and set APK permissions to `0644` (directories `0755`).
-Only positively detected OS4 donors get this replacement; OS3 on Android
-15/16 and unknown versions skip it, regardless of the selected flavor.
-Detected OS3 replaces `system_ext/priv-app/Provision` from RES (Android 15/16).
-OS4 and unknown versions preserve donor Provision, regardless of Android version.
-
-OPlus Android 16 links containing `downloadCheck` are resolved automatically
-to their signed CDN URL before downloading, with the same retry behaviour as
-the NothingsVN toolbuild flow.
-
-Telegram `/bp4` uses `/bp4 <base ROM> -port <port ROM>`. For workflow-side
-progress notifications, add `TELEGRAM_BOT_TOKEN` to this repository's Actions
-secrets (the same token used by the existing bot). The workflow edits the bot's
-pending message at download, unpack, build, pack and upload stages, then sends a
-fresh completion/failure alert. `TELEGRAM_CHANNEL_ID` is optional for manual
-workflow runs because bot-dispatched runs include the requesting user's ID.
-
-Options:
-
-```text
---device <name>       optional target-profile override; normally auto-detected
---name <basename>     output zip basename (default: HyperOS-<device>-port)
---out <dir>           output directory (default: out)
---work <dir>          working directory (default: work)
---res <dir>           overlay directory (default: RES)
---keep-work           keep the working tree instead of cleaning it up
-```
-
-`port.sh` is the entry point. It's mostly Bash, and calls small Python helpers
-under `lib/` for the parts that are cleaner in Python — SELinux config synthesis
-(`lib/erofs_config.py`), the payload fallback (`lib/payload_extractor.py`) and
-the Google Drive download (`lib/gdrive.py`).
-
-## GitHub Actions
-
-1. Fork this repo.
-2. For the automatic pixeldrain upload, add your key under **Settings → Secrets
-   and variables → Actions** as `PIXELDRAIN_API_KEY`.
-3. Open the **Actions** tab, pick **Build HyperOS for OnePlus**, and **Run
-   workflow**.
-4. Enter a device profile name, then paste the OnePlus stock ROM link and the
-   HyperOS link. The profile must be a verified folder in `devices/`.
-
-The finished zip is attached to the run as an artifact. **Upload to Google
-Drive** is on by default: configure `GDRIVE_FOLDER_ID` and either
-`GOOGLE_SERVICE_ACCOUNT_JSON` or `GOOGLE_OAUTH_CREDENTIALS_JSON` as Actions
-secrets. A service-account Drive folder must be shared with that account. If an
-upload fails, the GitHub artifact remains available. Pixeldrain remains an
-optional alternative.
-
-## Adding a device
-
-Each device is a folder under `devices/<name>/`:
-
-```text
-devices/OnePlus13/
-  device.conf                                 # scalar values (below)
-  device_features.xml                         # copied to <ro.product.device>.xml
-  displayconfig/display_id_<panelid>.xml      # brightness / refresh / density map
-```
-
-Start from `devices/_template/` to replace an automatic profile with a verified
-one. Automatic builds intentionally do not stop when properties are missing:
-they use conservative fallback display/FOD values and a donor feature file.
-They are experimental and should be tested with recovery or fastboot available.
-
-`device.conf`:
-
-```ini
-name=OnePlus 13
-model=PJZ110
-status=Fully Supported
-density=600
-miui_resolution=1440,3168,480
-fod_location=628,2200
-fod_size=184,184
-fod_target=616,2388,824,2616
-marketname=一加 13
-camera_gdrive_id=<google drive id of that device's MiuiCamera.zip>
-```
-
-The porter overlays the folder's `displayconfig` and `device_features.xml` (the
-latter renamed to the port's detected `ro.product.device`), then writes the
-scalar values into the right build.props (FOD, density and resolution) and the
-odm attestation (marketname). To add a device, copy an existing folder and drop
-in that device's **verified** values — FOD coordinates and the displayconfig are
-panel-specific, and the displayconfig filename must be that device's real panel
-id (read it from a dump). Reusing another device's values is what "untested"
-means.
-
-## What it fixes
-
-A straight port of HyperOS onto a OnePlus boots with several things broken. This
-porter bakes in the fixes:
-
-- **Under-display fingerprint (FOD).** Adds the FOD geometry props, the
-  enrolment gate (`vendor.fingerprint.cali=1`), the fingerprint permission xml
-  labelled `vendor_configs_file`, and the SELinux property contexts so
-  system_server can read the props and the fingerprint HAL can set its own.
-  Without these there's no way to enrol, or enrolment dies with
-  `invalid cali data`.
-- **120 Hz.** Vendor display props plus the product refresh-rate config and
-  device-features flags.
-- **Brightness curve and boot hang.** A brightness map that starts above the
-  panel minimum makes the brightness spline blow up and the phone hang on the
-  boot animation. The bundled display config starts at the real panel minimum.
-- **Status bar icon tint.** `debug.layered.strategy.phone=99`.
-- **Camera.** The ported MiuiCamera is replaced with a working build, which the
-  porter downloads into `RES/` automatically (it's too big for git).
-
-Not fixed here: face-unlock enrolment freeze (needs `Settings.apk` edits) and
-slightly buggy fullscreen AOD.
-
-## Porting flow
-
-1. Extract OnePlus `vendor` and `odm` from the stock ROM.
-2. Extract HyperOS `system`, `system_ext`, `product` and `mi_ext`.
-3. Fold `mi_ext/product` into `product` and `mi_ext/system` into
-   `system/system`.
-4. Merge `mi_ext/etc/build.prop` into `product` and `system/system`, dropping
-   the huge `ro.vendor.build.ab_ota_partitions` line.
-5. Add MIUI home/dexopt props to `system/system/build.prop`.
-6. Tag `ro.mi.os.version.incremental`.
-7. Move `product/pangu/system` into `system/system`.
-8. Append the OnePlus vendor props (the `# end of file` block + FOD) to
-   `vendor/build.prop`.
-9. Add the Xiaomi attestation block to `odm/build.prop` and strip `import`
-   lines.
-10. Remove `ro.vendor.oplus.sensor.high_pwm_rgb`.
-11. Add the density and status-bar props to `product/etc/build.prop`.
-12. Delete `system_ext/priv-app/qcrilmsgtunnel` and the ported
-    `product/priv-app/MiuiCamera`.
-
-Then it applies the `RES/` overlays and the device overrides, regenerates the
-EROFS `fs_config` / `file_contexts`, repacks each partition, and writes the zip.
-
-## RES overlays
-
-`RES/` holds files copied over the assembled tree, mirroring the partition
-layout — `RES/product/...` goes into `product`, `RES/vendor/...` into `vendor`.
-After the copy, the SELinux metadata is regenerated for the new files (a file
-under `vendor/etc/permissions` correctly becomes `vendor_configs_file`). Line-
-based edits (build.prop props, SELinux property contexts) live in `fixes/` and
-are shared by both front-ends.
 
 ## Credits
 
-- **MIO Kitchen** — the erofs and image tools in `bin/`.
-- **[payload-dumper-rust](https://github.com/rhythmcache/payload-dumper-rust)**
-  — payload extraction (reads the ROM zip directly).
-- **[XMAPort](https://github.com/NorthStarK-Lvy/XMAPort)** and
-  **[HyperOS-Port-Python](https://github.com/toraidl/HyperOS-Port-Python)** —
-  references for the porting flow.
-- **[tqmane](https://github.com/tqmane)** — for some help.
-
-Fixes worked out by palaziks. If you reuse them, keep the credit.
+- **MIO Kitchen**: `extract.erofs`, `mkfs.erofs` trong `bin/`.
+- **[payload-dumper-go](https://github.com/ssut/payload-dumper-go)**: trích xuất `payload.bin`.
+- **[aosp15_partition_tools](https://github.com/Rprop/aosp15_partition_tools)**: `lpmake`.
 
 ## License
 
-GPLv3. See [LICENSE](LICENSE).
+GPLv3. Xem [LICENSE](LICENSE).
