@@ -40,19 +40,27 @@ install_tools() {
     local bin_dir="$HERE/bin"
     mkdir -p "$bin_dir"
 
-    # payload-dumper-go
+    # payload-dumper-go (bản 1.2.2 linux_amd64, kiểm tra SHA-256 trước khi giải nén)
     if ! command -v payload-dumper-go >/dev/null 2>&1 && [ ! -f "$bin_dir/payload-dumper-go" ]; then
         echo "== Đang tải payload-dumper-go =="
-        curl -sL https://github.com/ssut/payload-dumper-go/releases/download/1.2.2/payload-dumper-go_1.2.2_linux_amd64.tar.gz | tar -xz -C "$bin_dir" payload-dumper-go || true
+        local pdg_url="https://github.com/ssut/payload-dumper-go/releases/download/1.2.2/payload-dumper-go_1.2.2_linux_amd64.tar.gz"
+        local pdg_sha="55015ae32ee0156bd9b64c58c6c1d7753773a286232254af3b0c67fcc8d7960a"
+        local pdg_tmp
+        pdg_tmp="$(mktemp)"
+        if curl -fsSL -o "$pdg_tmp" "$pdg_url" && echo "$pdg_sha  $pdg_tmp" | sha256sum -c --quiet -; then
+            tar -xzf "$pdg_tmp" -C "$bin_dir" payload-dumper-go
+        else
+            echo "!! Tải hoặc kiểm tra checksum payload-dumper-go thất bại, port.sh sẽ thử giải nén bằng 7z" >&2
+        fi
+        rm -f "$pdg_tmp"
     fi
 
-    # lpmake
+    # lpmake: chỉ dùng bản đi kèm repo, không tải từ nguồn ngoài
     if ! command -v lpmake >/dev/null 2>&1 && [ ! -f "$bin_dir/lpmake" ]; then
         if [ -f "$HERE/bin/Linux/x86_64/lpmake" ]; then
             cp -f "$HERE/bin/Linux/x86_64/lpmake" "$bin_dir/lpmake"
         else
-            echo "== Đang tải lpmake =="
-            curl -sL -o "$bin_dir/lpmake" https://raw.githubusercontent.com/Rprop/aosp15_partition_tools/main/linux_glibc_x86_64/lpmake || true
+            echo "!! Thiếu bin/Linux/x86_64/lpmake, build full (super.img) sẽ thất bại" >&2
         fi
     fi
     chmod +x "$bin_dir"/* 2>/dev/null || true
