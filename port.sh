@@ -430,42 +430,6 @@ else
     warn "  [!] Không tìm thấy thư mục Camera/MiuiCamera trong Stock!"
 fi
 
-# 4.4 SELinux Policy Bridge (18-domain typepermissive bridge)
-log "--- [4.4] Áp dụng SELinux Policy Bridge (18-domain typepermissive) ---"
-SEPOLICY_APPLIED=false
-for cil_file in "${DONOR_SYS_ROOT}/system/etc/selinux/plat_sepolicy.cil" "${DONOR_SYS_ROOT}/etc/selinux/plat_sepolicy.cil"; do
-    if [ -f "${cil_file}" ]; then
-        log "  [+] Bổ sung 18-domain typepermissive bridge vào ${cil_file#"${WORKDIR}"/}"
-        cat << 'EOF' >> "${cil_file}"
-
-; --- Legacy Vendor HAL Permissive Bridges ---
-(typepermissive init)
-(typepermissive vendor_init)
-(typepermissive ueventd)
-(typepermissive vold)
-(typepermissive system_server)
-(typepermissive servicemanager)
-(typepermissive hwservicemanager)
-(typepermissive vndservicemanager)
-(typepermissive keystore)
-(typepermissive lmkd)
-(typepermissive surfaceflinger)
-(typepermissive zygote)
-(typepermissive su)
-(typepermissive shell)
-(typepermissive netd)
-(typepermissive tombstoned)
-(typepermissive logd)
-(typepermissive apexd)
-EOF
-        local cil_dir
-        cil_dir="$(dirname "${cil_file}")"
-        rm -f "${cil_dir}/plat_sepolicy_and_mapping.sha256" "${cil_dir}/precompiled_sepolicy.plat_sepolicy_and_mapping.sha256" 2>/dev/null || true
-        SEPOLICY_APPLIED=true
-    fi
-done
-[ "${SEPOLICY_APPLIED}" = "true" ] || warn "  [!] Không tìm thấy plat_sepolicy.cil trong Donor!"
-
 # 4.5 Reconcile build.prop device properties
 log "--- [4.5] Đồng bộ thuộc tính thiết bị trong build.prop ---"
 patch_prop_file() {
@@ -610,7 +574,6 @@ mkdir -p "${HERE}/build_info"
 {
     echo "VNDK: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
     echo "HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
-    echo "SEPolicy Bridge: ${SEPOLICY_APPLIED}"
     echo "Camera: ${CAMERA_COPIED}"
     echo "Features: ${FEATURES_COPIED[*]:-None}"
     echo "Display: ${DISPLAY_COPIED[*]:-None}"
@@ -621,7 +584,6 @@ log "=========================================================="
 log "[✓] Tổng kết trạng thái chỉnh sửa ROM (Patch Summary):"
 log "    • VNDK APEX: ${VNDK_RESULTS[*]:-None} (v${VNDK_VERSIONS[*]:-None})"
 log "    • HOS4 Patches: ${HOS4_PATCHES_APPLIED[*]:-None}"
-    log "    • SEPolicy Bridge: ${SEPOLICY_APPLIED}"
 log "    • Camera: ${CAMERA_COPIED}"
 log "    • Device Features: ${FEATURES_COPIED[*]:-None}"
 log "    • Display Config: ${DISPLAY_COPIED[*]:-None}"
