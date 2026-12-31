@@ -24,7 +24,6 @@ Chạy trên GitHub Actions hoặc máy Linux x86_64.
    - Thay `product/etc/device_features` và `displayconfig` bằng bản của Stock
      (xóa bản của Donor).
    - Thay `MiuiCamera` bằng bản của Stock.
-   - Thêm `permissive.rc` (`write /sys/fs/selinux/enforce 0`) vào system và vendor.
    - Nếu Donor là HyperOS 4 và VNDK của Stock ≤ 32: khai báo VNDK trong
      `system_ext/etc/vintf/manifest.xml` và áp các bản vá vendor từ MIO-KITCHEN.
 5. Bổ sung `fs_config`/`file_contexts` cho file mới (`lib/erofs_config.py`) rồi
@@ -50,7 +49,9 @@ Vào tab **Actions → HyperOS Port for Xiaomi → Run workflow**, điền:
 | `BUILD_TARGET` | `full` hoặc `dsu` |
 | `UPLOAD_METHOD` | `gdrive`, `gofile`, `pixeldrain`, `release` |
 | `FS_TYPE` | `erofs` (ext4 tạm thời chưa hỗ trợ khi repack) |
-| `SUPER_SIZE`, `SUPER_GROUP` | Kích thước và group của `super` (chỉ dùng cho Full ROM) |
+| `SUPER_SIZE` | Kích thước vật lý `super` (bytes). Tự lấy từ `super.img` hoặc `META/misc_info.txt`; nhập tay nếu Recovery không có dữ liệu physical. |
+| `SUPER_GROUP` | Chỉ dùng làm fallback thủ công khi Stock không cung cấp dynamic groups. |
+| `SUPER_LAYOUT` | `auto`, `virtual_ab`, `ab` hoặc `a_only`; `auto` ưu tiên metadata Stock. |
 
 Secrets cần cho upload Google Drive: `GDRIVE_FOLDER_ID` và
 `GOOGLE_OAUTH_CREDENTIALS_JSON` (hoặc `GOOGLE_SERVICE_ACCOUNT_JSON`). Xem
@@ -59,11 +60,19 @@ Secrets cần cho upload Google Drive: `GDRIVE_FOLDER_ID` và
 Thông báo tiến trình qua Telegram dùng secrets `TELEGRAM_BOT_TOKEN` và
 `TELEGRAM_CHANNEL_ID`. File log chỉ được gửi khi build lỗi.
 
+## Detect và đóng gói `super`
+
+Với Full ROM, script ưu tiên metadata theo thứ tự: layout `super.img` của Stock Fastboot, `META/misc_info.txt`, group metadata trong Recovery `payload.bin`, rồi cấu hình thủ công. Hỗ trợ raw/sparse `super.img`, `.tgz`/`.tar`, Recovery ZIP, payload trực tiếp và thư mục chứa image. Sparse image cần `simg2img`; Ubuntu Actions cài qua `android-sdk-libsparse-utils`.
+
+Recovery payload thường chỉ mô tả logical groups, không tiết lộ dung lượng vật lý của `super` trên thiết bị. Khi đó cần nhập `SUPER_SIZE`; không suy ra từ tổng image và không tự tăng kích thước. Nếu metadata không nêu layout, chọn `SUPER_LAYOUT=virtual_ab`, `ab` hoặc `a_only`; nếu thiếu groups, nhập `SUPER_GROUP`. DSU không cần layout `super`.
+
+Hiện chỉ hỗ trợ một block device và dừng nếu metadata có phân vùng `_b` còn dữ liệu, layout retrofit/mixed hoặc thuộc tính không hỗ trợ. Không âm thầm bỏ phân vùng. Nên thử trên ROM/thiết bị phù hợp; việc parse metadata chưa thay thế kiểm thử flash/boot thực tế.
+
 ## Chạy trên máy Linux
 
 ```bash
 ./requirements.sh
-./port.sh --stock <stock-rom> --donor <donor-rom> [--target full|dsu] [--upload gdrive]
+./port.sh --stock <stock-rom> --donor <donor-rom> [--target full|dsu] [--super-size BYTES] [--super-group GROUP] [--super-layout auto|virtual_ab|ab|a_only] [--upload gdrive]
 ```
 
 File zip nằm trong `out/`.

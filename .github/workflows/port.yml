@@ -12,15 +12,25 @@ on:
         required: true
         type: string
       SUPER_SIZE:
-        description: "Kích thước phân vùng super (bytes, vd: 9126805504)"
+        description: "Kích thước vật lý super (bytes); tự detect từ super.img hoặc META/misc_info.txt nếu có"
         required: false
-        default: "9126805504"
+        default: ""
         type: string
       SUPER_GROUP:
-        description: "Tên Super Group (mặc định: qti_dynamic_partitions_a)"
+        description: "Group động khi không có super metadata (manual fallback)"
         required: false
-        default: "qti_dynamic_partitions_a"
+        default: ""
         type: string
+      SUPER_LAYOUT:
+        description: "Layout thủ công khi metadata không xác định được; auto ưu tiên metadata Stock"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - virtual_ab
+          - ab
+          - a_only
       FS_TYPE:
         description: "Định dạng đóng gói phân vùng (hiện chỉ hỗ trợ erofs)"
         required: false
@@ -94,6 +104,7 @@ jobs:
         env:
           SUPER_SIZE: ${{ inputs.SUPER_SIZE }}
           SUPER_GROUP: ${{ inputs.SUPER_GROUP }}
+          SUPER_LAYOUT: ${{ inputs.SUPER_LAYOUT }}
           FS_TYPE: ${{ inputs.FS_TYPE }}
           BUILD_TARGET: ${{ inputs.BUILD_TARGET }}
           UPLOAD_METHOD: ${{ inputs.UPLOAD_METHOD }}

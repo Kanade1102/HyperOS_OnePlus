@@ -5,15 +5,16 @@
 set -eo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-WORKDIR="${HERE}/workspace"
+WORKDIR="${HERE}/workspace/run_$(date +%s)_$$"
 OUTDIR="${HERE}/out"
 TOOLS_DIR="${HERE}/bin"
 export PATH="${TOOLS_DIR}:${HERE}/bin/Linux/x86_64:/usr/local/bin:${PATH}"
 
 STOCK_URL="${STOCK_URL:-}"
 DONOR_URL="${DONOR_URL:-}"
-SUPER_SIZE="${SUPER_SIZE:-9126805504}"
-SUPER_GROUP="${SUPER_GROUP:-qti_dynamic_partitions_a}"
+SUPER_SIZE="${SUPER_SIZE:-}"
+SUPER_GROUP="${SUPER_GROUP:-}"
+SUPER_LAYOUT="${SUPER_LAYOUT:-auto}"
 FS_TYPE="${FS_TYPE:-erofs}"
 UPLOAD_METHOD="${UPLOAD_METHOD:-gdrive}"
 BUILD_TARGET="${BUILD_TARGET:-full}" # full hoặc dsu
@@ -24,6 +25,7 @@ while [ $# -gt 0 ]; do
         --donor|--hyperos) DONOR_URL="$2"; shift 2;;
         --super-size) SUPER_SIZE="$2"; shift 2;;
         --super-group) SUPER_GROUP="$2"; shift 2;;
+        --super-layout) SUPER_LAYOUT="$2"; shift 2;;
         --fs-type) FS_TYPE="$2"; shift 2;;
         --upload) UPLOAD_METHOD="$2"; shift 2;;
         --target|--build-target) BUILD_TARGET="$2"; shift 2;;
@@ -85,73 +87,67 @@ log "=== BƯỚC 2: GIẢI NÉN PHÂN VÙNG (EXTRACT IMAGES) ==="
 
 mkdir -p "${WORKDIR}/stock/extracted" "${WORKDIR}/donor/extracted" "${WORKDIR}/stock/firmware"
 
-extract_rom_images() {
-    local file="$1"
-    local target_dir="$2"
-    local is_stock="$3"
+BASE_STOCK_PARTS="system_ext,product,vendor,vendor_dlkm,system_dlkm,mi_ext,odm,boot,vendor_boot,init_boot,dtbo,vbmeta,vbmeta_system,vbmeta_vendor,cust,modem,xbl,xbl_config,uefisecapp,featenabler,hyp,tz,abl,dsp,aop,aop_config,bluetooth,cpucp,devcfg,imagefv,keymaster,qupfw,shrm,uefi"
+BASE_DONOR_PARTS="system,system_ext,product"
 
-    mkdir -p "${target_dir}"
-
-    if [ -d "${file}" ]; then
-        log "Nguồn là thư mục, sao chép: ${file}"
-        cp -r "${file}/"* "${target_dir}/" 2>/dev/null || true
-        return 0
+ingest_rom() {
+    local file="$1" target="$2" role="$3" base_parts="$4" result="" parts="$4"
+    result=$(python3 "${HERE}/lib/rom_source.py" "${file}" "${target}" "${role}" "${base_parts}") || error "Không đọc được nguồn ROM ${role}."
+    if [ "${role}" = "stock" ] && [ -f "${target}/payload_layout.json" ]; then
+        local payload_parts
+        payload_parts=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); excluded={"system", "system_ext", "product"} if sys.argv[2]=="stock" else set(); print(",".join(sorted({p for g in d["groups"] for p in g["partitions"] if p not in excluded})))' "${target}/payload_layout.json" "${role}")
+        [ -z "${payload_parts}" ] || parts="${parts},${payload_parts}"
     fi
-
-    local parts
-    if [ "${is_stock}" == "true" ]; then
-        parts="system_ext,product,vendor,vendor_dlkm,system_dlkm,mi_ext,odm,boot,vendor_boot,init_boot,dtbo,vbmeta,vbmeta_system,vbmeta_vendor,cust,modem,xbl,xbl_config,uefisecapp,featenabler,hyp,tz,abl,dsp,aop,aop_config,bluetooth,cpucp,devcfg,imagefv,keymaster,qupfw,shrm,uefi"
-    else
-        parts="system,system_ext,product"
+    if [ -f "${target}/payload.bin" ]; then
+        command -v payload-dumper-go >/dev/null 2>&1 || error "Thiếu payload-dumper-go để trích xuất ${role} payload."
+        local unique_parts
+        unique_parts=$(python3 -c 'import sys; print(",".join(dict.fromkeys(filter(None, sys.argv[1].split(",")))))' "${parts}")
+        log "Trích xuất payload ${role}: ${unique_parts}"
+        payload-dumper-go -o "${target}" -p "${unique_parts}" "${target}/payload.bin" || error "payload-dumper-go thất bại cho ${role}."
+        rm -f "${target}/payload.bin"
     fi
-
-    log "Trích xuất $(basename "${file}") (${parts})..."
-
-    if command -v payload-dumper-go >/dev/null 2>&1; then
-        # Lọc triệt để ANSI escape codes (\x1b[...]), carriage return (\r) và các ký tự ellipsis (…)
-        payload-dumper-go -o "${target_dir}" -p "${parts}" "${file}" 2>&1 | \
-            sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tr '\r' '\n' | \
-            grep -v -E '^([[:space:]]*|[.…]+[[:space:]]*)$' >&2 || true
-    fi
-
-    # Kiểm tra nếu chưa trích xuất được (ví dụ fastboot rom)
-    local found=false
-    if [ -f "${target_dir}/system.img" ] || [ -f "${target_dir}/vendor.img" ]; then
-        found=true
-    fi
-
-    if [ "${found}" != "true" ]; then
-        log "Trích xuất archive dự phòng bằng 7z..."
-        local tmp_extract
-        tmp_extract="${WORKDIR}/tmp_$(basename "${target_dir}")"
-        mkdir -p "${tmp_extract}"
-        7z x -y "${file}" -o"${tmp_extract}" >/dev/null 2>&1 || true
-
-        local payload_file
-        payload_file=$(find "${tmp_extract}" -name "payload.bin" | head -n 1)
-
-        if [ -n "${payload_file}" ] && [ -f "${payload_file}" ]; then
-            payload-dumper-go -o "${target_dir}" -p "${parts}" "${payload_file}" 2>&1 | \
-                sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tr '\r' '\n' | \
-                grep -v -E '^([[:space:]]*|[.…]+[[:space:]]*)$' >&2 || true
-        else
-            find "${tmp_extract}" -type f -name "*.img" -exec mv {} "${target_dir}/" \; 2>/dev/null || true
-        fi
-        rm -rf "${tmp_extract}"
+    rm -f "${target}/super.img"
+    if [ "${role}" = "stock" ]; then
+        STOCK_SUPER_LAYOUT=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("super_layout", ""))' <<< "${result}")
+        STOCK_PAYLOAD_LAYOUT=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("payload_layout", ""))' <<< "${result}")
+        STOCK_MISC_INFO=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("misc_info", ""))' <<< "${result}")
     fi
 }
 
-extract_rom_images "${DONOR_FILE}" "${WORKDIR}/donor/extracted" "false"
-rm -f "${DONOR_FILE}" 2>/dev/null || true
-
-extract_rom_images "${STOCK_FILE}" "${WORKDIR}/stock/extracted" "true"
-rm -f "${STOCK_FILE}" 2>/dev/null || true
+ingest_rom "${DONOR_FILE}" "${WORKDIR}/donor/extracted" donor "${BASE_DONOR_PARTS}"
+ingest_rom "${STOCK_FILE}" "${WORKDIR}/stock/extracted" stock "${BASE_STOCK_PARTS}"
+rm -f "${DONOR_FILE}" "${STOCK_FILE}" 2>/dev/null || true
 
 STOCK_EXT="${WORKDIR}/stock/extracted"
 STOCK_FW="${WORKDIR}/stock/firmware"
+SUPER_LAYOUT_FILE="${STOCK_SUPER_LAYOUT}"
+if [ "${BUILD_TARGET}" != "dsu" ]; then
+    if [ -n "${STOCK_SUPER_LAYOUT}" ]; then
+        DETECTED_SUPER_SIZE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["super_size"])' "${STOCK_SUPER_LAYOUT}")
+        [ -z "${SUPER_SIZE}" ] || [ "${SUPER_SIZE}" = "${DETECTED_SUPER_SIZE}" ] || error "SUPER_SIZE xung đột với super Stock detect được (${DETECTED_SUPER_SIZE})."
+        SUPER_SIZE="${DETECTED_SUPER_SIZE}"
+    else
+        SUPER_LAYOUT_FILE="${WORKDIR}/stock/layout.json"
+        if [ -n "${STOCK_MISC_INFO}" ] || [ -n "${STOCK_PAYLOAD_LAYOUT}" ]; then
+            python3 "${HERE}/lib/super_layout.py" resolve-recovery --misc "${STOCK_MISC_INFO}" --payload "${STOCK_PAYLOAD_LAYOUT}" --size "${SUPER_SIZE:-0}" --group "${SUPER_GROUP}" --layout "${SUPER_LAYOUT}" > "${SUPER_LAYOUT_FILE}" || error "Recovery không cho đủ layout: cần size/group/layout thủ công phù hợp."
+            DETECTED_SUPER_SIZE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["super_size"])' "${SUPER_LAYOUT_FILE}")
+            [ -z "${SUPER_SIZE}" ] || [ "${SUPER_SIZE}" = "${DETECTED_SUPER_SIZE}" ] || error "SUPER_SIZE xung đột với Stock metadata."
+            SUPER_SIZE="${DETECTED_SUPER_SIZE}"
+        else
+            [ -n "${SUPER_SIZE}" ] || error "Không detect được physical super size. Hãy đặt SUPER_SIZE cho Full ROM."
+            [ -n "${SUPER_GROUP}" ] || error "Không detect được group; hãy đặt SUPER_GROUP và SUPER_LAYOUT."
+            [ "${SUPER_LAYOUT}" != "auto" ] || error "Không detect được Virtual A/B; đặt SUPER_LAYOUT=virtual_ab, ab hoặc a_only."
+            python3 "${HERE}/lib/super_layout.py" manual "${SUPER_SIZE}" "${SUPER_GROUP}" "${SUPER_LAYOUT}" > "${SUPER_LAYOUT_FILE}" || error "SUPER layout thủ công không hợp lệ."
+        fi
+    fi
+fi
 for img in boot vendor_boot init_boot dtbo vbmeta vbmeta_system vbmeta_vendor cust modem xbl xbl_config uefisecapp featenabler hyp tz abl dsp aop aop_config bluetooth cpucp devcfg imagefv keymaster qupfw shrm uefi; do
     if [ -f "${STOCK_EXT}/${img}.img" ]; then
-        mv "${STOCK_EXT}/${img}.img" "${STOCK_FW}/"
+        is_dynamic=false
+        if [ -n "${SUPER_LAYOUT_FILE}" ] && [ -f "${SUPER_LAYOUT_FILE}" ]; then
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); raise SystemExit(0 if any(p["name"].removesuffix("_a").removesuffix("_b")==sys.argv[2] for p in d["partitions"]) else 1)' "${SUPER_LAYOUT_FILE}" "${img}" && is_dynamic=true || true
+        fi
+        [ "${is_dynamic}" = "true" ] || mv "${STOCK_EXT}/${img}.img" "${STOCK_FW}/"
     fi
 done
 
@@ -674,57 +670,23 @@ if [ "${BUILD_TARGET}" = "dsu" ]; then
 else
     log "=== BƯỚC 6: ĐÓNG GÓI SUPER IMAGE (LPMAKE) CHO FULL ROM ==="
 
-    PART_ARGS=()
-    LP_GROUP_SIZE=0
-
-    BASE_GROUP="${SUPER_GROUP%_a}"
-    BASE_GROUP="${BASE_GROUP%_b}"
-
-    add_partition_to_super() {
-        local name="$1"
-        local path="$2"
-
-        if [ -f "${path}" ]; then
-            local psize
-            psize=$(stat -c%s "${path}")
-            PART_ARGS+=(--partition "${name}_a:readonly:${psize}:${BASE_GROUP}_a")
-            PART_ARGS+=(--image "${name}_a=${path}")
-            PART_ARGS+=(--partition "${name}_b:readonly:0:${BASE_GROUP}_b")
-            LP_GROUP_SIZE=$(( LP_GROUP_SIZE + psize ))
-            log "Thêm vào super: ${name}_a (${psize} bytes) & ${name}_b (0 bytes)"
-        else
-            warn "Không tìm thấy file ${path}, bỏ qua ${name}."
-        fi
-    }
-
-    add_partition_to_super "system" "${WORKDIR}/repacked/system.img"
-    add_partition_to_super "system_ext" "${WORKDIR}/repacked/system_ext.img"
-    add_partition_to_super "product" "${WORKDIR}/repacked/product.img"
-    add_partition_to_super "vendor" "${STOCK_EXT}/vendor.img"
-    add_partition_to_super "vendor_dlkm" "${STOCK_EXT}/vendor_dlkm.img"
-    add_partition_to_super "system_dlkm" "${STOCK_EXT}/system_dlkm.img"
-    add_partition_to_super "mi_ext" "${STOCK_EXT}/mi_ext.img"
-    add_partition_to_super "odm" "${STOCK_EXT}/odm.img"
-
-    if [ "${SUPER_SIZE}" -lt "${LP_GROUP_SIZE}" ]; then
-        SUPER_SIZE=$(( LP_GROUP_SIZE + 64 * 1024 * 1024 ))
-        log "Tự động tăng SUPER_SIZE: ${SUPER_SIZE} bytes"
-    fi
+    [ -n "${SUPER_LAYOUT_FILE}" ] && [ -f "${SUPER_LAYOUT_FILE}" ] || error "Không có super layout hợp lệ để repack."
+    SUPER_IMAGES="${WORKDIR}/super-images"
+    mkdir -p "${SUPER_IMAGES}"
+    for img in "${STOCK_EXT}"/*.img; do
+        [ -f "${img}" ] || continue
+        case "$(basename "${img}")" in super.img|super.raw.img) continue ;; esac
+        ln -sf "${img}" "${SUPER_IMAGES}/$(basename "${img}")"
+    done
+    for part in system system_ext product; do
+        ln -sf "${WORKDIR}/repacked/${part}.img" "${SUPER_IMAGES}/${part}.img"
+    done
     SUPER_IMG="${WORKDIR}/super.img"
     LPMAKE_BIN="$(command -v lpmake || echo "${HERE}/bin/Linux/x86_64/lpmake")"
-    [ -x "${LPMAKE_BIN}" ] || chmod +x "${LPMAKE_BIN}" 2>/dev/null || true
-    log "Sử dụng lpmake: ${LPMAKE_BIN}"
-    "${LPMAKE_BIN}" \
-        --metadata-size 65536 \
-        --super-name super \
-        --metadata-slots 3 \
-        --virtual-ab \
-        --device "super:${SUPER_SIZE}" \
-        --group "${BASE_GROUP}_a:${LP_GROUP_SIZE}" \
-        --group "${BASE_GROUP}_b:0" \
-        "${PART_ARGS[@]}" \
-        --sparse \
-        --output "${SUPER_IMG}"
+    [ -x "${LPMAKE_BIN}" ] || error "lpmake không khả dụng: ${LPMAKE_BIN}"
+    log "Dùng layout Stock: ${SUPER_LAYOUT_FILE}"
+    python3 "${HERE}/lib/super_layout.py" build "${SUPER_LAYOUT_FILE}" "${SUPER_IMAGES}" "${SUPER_IMG}" "${LPMAKE_BIN}" || error "lpmake thất bại; kiểm tra dung lượng/group/layout Stock."
+    [ -s "${SUPER_IMG}" ] || error "lpmake không tạo được super.img."
     log "Nén super.img bằng zstandard..."
     zstd --rm -12 "${SUPER_IMG}" -o "${WORKDIR}/super.zst"
 
